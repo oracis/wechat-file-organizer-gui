@@ -28,6 +28,10 @@
 - v1.16.0：macOS 初步移植——平台抽象（回收站 mac 走废纸篓 / Linux 明确跳过 / 打开方式三平台分派，
            Windows 侧删除失败不再静默永久删除）；新增 macOS 微信沙盒目录探测与账号文件收集
           （Message/MessageTemp 类型目录），多版本/多账号合并扫描自动生效；Windows 行为不变。
+- v1.17.0：多语言（简体中文 / English）。界面、日志、弹窗、输出目录名与整理清单一概走语言包；
+           顶部横幅新增语言下拉，切换后立即重建界面（无需重启）；首次启动按系统语言自动选择，
+           之后记住用户选择。内部标识（类别 / 整理方式 / 时间 / 大小）全部改为 ASCII key，
+           旧版本配置里保存的中文值会自动迁移。
 """
 import os
 import re
@@ -41,8 +45,11 @@ import unicodedata
 import urllib.request
 from datetime import datetime
 
+import i18n
+from i18n import t
+
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.17.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
@@ -53,7 +60,7 @@ try:
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, scrolledtext, Menu
 except ImportError:
-    sys.exit("本程序需要 Tkinter 图形库（Python 标准库自带，正常情况下已包含）。")
+    sys.exit(i18n.t("tk_missing"))
 
 MB = 1024 * 1024
 
@@ -61,40 +68,41 @@ MB = 1024 * 1024
 CONFIG_PATH = os.path.join(os.path.expanduser("~"),
                            ".wechat_file_organizer_config.json")
 
-# 分类规则：扩展名 -> 类别
+# 分类规则：内部 key -> 扩展名（显示名由 i18n.cat_name 提供，不随语言变化）
 CATEGORIES = {
-    "文档":   ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md",
-               "csv", "rtf", "wps", "ofd", "pages", "key", "numbers", "epub", "mobi"],
-    "图片":   ["png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tiff", "tif", "svg"],
-    "压缩包": ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst"],
-    "视频":   ["mp4", "mov", "avi", "mkv", "wmv", "flv", "webm", "m4v"],
-    "音频":   ["mp3", "wav", "m4a", "aac", "flac", "ogg", "wma"],
-    "其他":   [],
-    "微信加密文件": [],  # 由扫描逻辑单独收集（微信收藏/附件，被微信私有加密）
+    "documents": ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt",
+                  "md", "csv", "rtf", "wps", "ofd", "pages", "key", "numbers",
+                  "epub", "mobi"],
+    "images":   ["png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tiff",
+                 "tif", "svg"],
+    "archives": ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst"],
+    "videos":   ["mp4", "mov", "avi", "mkv", "wmv", "flv", "webm", "m4v"],
+    "audio":    ["mp3", "wav", "m4a", "aac", "flac", "ogg", "wma"],
+    "others":   [],
+    "encrypted": [],  # 由扫描逻辑单独收集（微信收藏/附件，被微信私有加密）
 }
-# 微信加密文件的类别名（第 7 类），复制后可能无法直接打开
-ENCRYPTED_CAT = "微信加密文件"
+# 微信加密文件的类别 key（第 7 类），复制后可能无法直接打开
+ENCRYPTED_CAT = "encrypted"
+OTHER_CAT = "others"
 EXT_TO_CAT = {}
 for _cat, _exts in CATEGORIES.items():
     for _e in _exts:
         EXT_TO_CAT[_e] = _cat
 
-# 整理方式：界面显示名 -> 内部键（直白选项）
-SCHEME_LABELS = {
-    "按文件类型": "type",
-    "按月份": "month",
-    "按年份": "year",
-    "按类型+月份": "type-month",
-    "按类型+年份": "type-year",
-    "按年份+月份": "year-month",
-    "按类型+年份+月份": "type-year-month",
-}
+# 整理方式 / 时间范围 / 大小筛选：一律用 ASCII key，显示名由 i18n 提供
+SCHEME_KEYS = list(i18n.SCHEME_KEYS)
+TIME_RANGE_KEYS = list(i18n.TIME_KEYS)
+SIZE_FILTER_KEYS = list(i18n.SIZE_KEYS)
 
-# 扫描筛选：时间范围
-TIME_RANGES = ["全部", "最近7天", "最近30天", "最近90天", "今年", "自定义"]
 
-# 扫描筛选：文件大小
-SIZE_FILTERS = ["全部", "≥1MB", "≥10MB", "≥100MB", "自定义(MB)"]
+def read_config():
+    """读取用户设置文件；不存在/损坏时返回 {}。"""
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
 
 # 常见图片格式：优先用 Pillow 解码（支持 jpg/jpeg/webp），
 # Pillow 不可用时回退到 Tk PhotoImage（仅支持 png/gif/bmp/ppm）。
@@ -135,8 +143,11 @@ SKIP_EXTS = {
 
 # macOS 微信沙盒中，MessageTemp 下用户文件的类型子目录（其余视为系统/中间目录过滤）
 MAC_FILE_SUBDIRS = {"File", "Image", "Video", "Audio"}
-# 删除操作在 mac/linux 上的叫法（仅提示文案差异）
-TRASH_LABEL = {"win": "回收站", "mac": "废纸篓", "linux": "废纸篓"}[PLATFORM]
+
+
+def trash_label():
+    """删除操作在本平台上的叫法（回收站 / 废纸篓 / Recycle Bin / Trash）。"""
+    return i18n.trash_label(PLATFORM)
 
 
 def open_in_system(path):
@@ -172,7 +183,7 @@ def human(n):
 
 def cat_of(path):
     ext = os.path.splitext(path)[1].lstrip(".").lower()
-    return EXT_TO_CAT.get(ext, "其他")
+    return EXT_TO_CAT.get(ext, OTHER_CAT)
 
 
 def month_of(path):
@@ -184,7 +195,7 @@ def month_of(path):
         t = os.path.getmtime(path)
         return datetime.fromtimestamp(t).strftime("%Y-%m")
     except OSError:
-        return "未知"
+        return i18n.t("unknown")
 
 
 def sha256_of(p, chunk=1 << 20):
@@ -215,7 +226,7 @@ def send_to_recycle_bin(paths):
 
     # ---- Linux：不支持移入废纸篓，跳过而非删除 ----
     if PLATFORM == "linux":
-        return 0, [(p, "Linux 暂不支持移入%s，已跳过（未删除任何文件）" % TRASH_LABEL)
+        return 0, [(p, i18n.t("trash.linux_skip") % trash_label())
                    for p in paths]
 
     # ---- macOS：osascript 调 Finder delete ----
@@ -246,7 +257,8 @@ def send_to_recycle_bin(paths):
             if ok_one:
                 ok += 1
             else:
-                failures.append((p, "移入%s失败: %s" % (TRASH_LABEL, err_one[:200])))
+                failures.append((p, i18n.t("trash.mac_fail")
+                                 % (trash_label(), err_one[:200])))
         return ok, failures
 
     # ---- Windows：SHFileOperationW ----
@@ -256,7 +268,7 @@ def send_to_recycle_bin(paths):
         shell32 = ctypes.windll.shell32
     except Exception:
         # 无法调用 Shell API：绝不永久删除，一律报失败由用户处理
-        return 0, [(p, "无法调用系统%s，已跳过（未删除任何文件）" % TRASH_LABEL)
+        return 0, [(p, i18n.t("trash.win_unavailable") % trash_label())
                    for p in paths]
 
     class SHFILEOPSTRUCT(ctypes.Structure):
@@ -288,7 +300,8 @@ def send_to_recycle_bin(paths):
     if rc == 0 and not op.fAnyOperationsAborted:
         return len(paths), []
     # 部分失败：统计仍未删除的
-    failures = [(p, "仍存在于磁盘 (rc=%r)" % rc) for p in paths if os.path.exists(p)]
+    failures = [(p, i18n.t("trash.still_exists") % rc)
+                for p in paths if os.path.exists(p)]
     return len(paths) - len(failures), failures
 
 
@@ -507,11 +520,12 @@ def account_label_of(path, root):
 
 
 def default_output_dir():
-    """默认输出目录：桌面下的『微信文件整理』，普通用户最容易找到。"""
+    """默认输出目录：桌面下的『微信文件整理 / WeChat Files Organized』，普通用户最容易找到。"""
+    name = i18n.t("output.folder")
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     if os.path.isdir(desktop):
-        return os.path.join(desktop, "微信文件整理")
-    return os.path.join(os.path.expanduser("~"), "Documents", "微信文件整理")
+        return os.path.join(desktop, name)
+    return os.path.join(os.path.expanduser("~"), "Documents", name)
 
 
 def discover_accounts(root):
@@ -722,23 +736,25 @@ def collect_sources(root, include_media=False, scan_all=False, recursive=False):
 
 
 def preset_rel(key, cat, month, fname):
-    year = month.split("-")[0] if "-" in month else "未知"
+    """按整理方式算出相对路径；文件夹名用当前语言的类别名。"""
+    year = month.split("-")[0] if "-" in month else i18n.t("unknown")
+    cat_name = i18n.cat_name(cat)
     if key == "type":
-        parts = [cat]
+        parts = [cat_name]
     elif key == "month":
         parts = [month]
     elif key == "year":
         parts = [year]
     elif key == "type-month":
-        parts = [cat, month]
+        parts = [cat_name, month]
     elif key == "type-year":
-        parts = [cat, year]
+        parts = [cat_name, year]
     elif key == "year-month":
         parts = [year, month]
     elif key == "type-year-month":
-        parts = [cat, year, month]
+        parts = [cat_name, year, month]
     else:
-        parts = [cat]
+        parts = [cat_name]
     return os.path.join(*parts, fname)
 
 
@@ -761,7 +777,6 @@ def dest_path(dest_root, rel, used):
 class OrganizerApp:
     def __init__(self, master):
         self.master = master
-        master.title("微信文件整理助手")
         master.geometry("940x780")
         master.minsize(820, 640)
 
@@ -771,9 +786,17 @@ class OrganizerApp:
         self.copy_map = {}           # 归类后 src -> dst 映射
         self.has_organized = False
 
+        # 语言：用户上次选择 > 按系统语言自动探测。
+        # 必须在任何界面文案（含默认整理方式/筛选的显示名）生成之前确定。
+        self._cfg = read_config()
+        self.lang_code = self._cfg.get("lang") or i18n.detect_lang()
+        i18n.set_lang(self.lang_code)
+        self.lang_var = tk.StringVar(value=i18n.LANG_NAMES[i18n.get_lang()])
+        master.title(i18n.t("app_title"))
+
         self.source_dir = tk.StringVar()
         self.dest_dir = tk.StringVar()
-        self.scheme = tk.StringVar(value="按文件类型")
+        self.scheme = tk.StringVar(value=i18n.scheme_label("type"))
         self.dedupe = tk.BooleanVar(value=False)
         # 新版微信多用 xwechat_files 自定义结构，默认直接扫描整个文件夹更省心
         self.deep_scan = tk.BooleanVar(value=True)
@@ -784,10 +807,10 @@ class OrganizerApp:
         # 缩略图缓存 {(path, mtime, size): PhotoImage} 与当前展示图（防止被回收）
         self._thumb_cache = {}
         self._thumb_image = None
-        self.time_range = tk.StringVar(value="全部")
+        self.time_range = tk.StringVar(value=i18n.time_label("all"))
         self.date_from = tk.StringVar()
         self.date_to = tk.StringVar()
-        self.size_filter = tk.StringVar(value="全部")
+        self.size_filter = tk.StringVar(value=i18n.size_label("all"))
         self.min_mb = tk.StringVar()
         self.scanning = False
 
@@ -795,6 +818,10 @@ class OrganizerApp:
         self.cat_enabled = {c: tk.BooleanVar(value=True) for c in CATEGORIES}
         # 一键归档+清理：整理后是否自动清理微信原始文件（回收站）
         self.clean_after = tk.BooleanVar(value=False)
+        # 最近一次扫描命中的微信账号列表（用于多账号提示与重建界面后恢复）
+        self._accounts = []
+        # 切换语言时重建界面：为 True 表示本次 _build_ui 是重建，不重复自动扫描
+        self._rebuilding = False
 
         # 加载上次使用的设置（源目录仍每次自动探测，不保存）
         self._load_config()
@@ -835,7 +862,7 @@ class OrganizerApp:
             fg="#1a73e8",
             activebackground="#f0f0f0",
             activeforeground="#1558b0",
-            font=("Microsoft YaHei UI", 10, "bold", "underline"),
+            font=i18n.ui_font(10, "bold", "underline"),
             cursor="hand2",
             anchor="w",
             padx=4,
@@ -872,19 +899,31 @@ class OrganizerApp:
 
     # ---------- UI 构建 ----------
     def _build_ui(self):
-        # 顶部品牌横幅
+        # 顶部品牌横幅（标题 + 语言切换）
         header = tk.Frame(self.master, bg="#1a73e8")
         header.pack(fill="x", side="top")
-        tk.Label(header, text="微信文件整理助手", bg="#1a73e8", fg="white",
-                 font=("Microsoft YaHei UI", 16, "bold"), anchor="w",
-                 padx=16).pack(anchor="w", pady=(10, 2))
+        head_row = tk.Frame(header, bg="#1a73e8")
+        head_row.pack(fill="x")
+        tk.Label(head_row, text=i18n.t("app_title"), bg="#1a73e8", fg="white",
+                 font=i18n.ui_font(16, "bold"), anchor="w",
+                 padx=16).pack(side="left", anchor="w", pady=(10, 2))
+        lang_box = tk.Frame(head_row, bg="#1a73e8")
+        lang_box.pack(side="right", padx=14)
+        tk.Label(lang_box, text=i18n.t("language") + ":", bg="#1a73e8",
+                 fg="white", font=i18n.ui_font(9)).pack(side="left")
+        lang_cb = ttk.Combobox(lang_box, textvariable=self.lang_var, width=10,
+                               state="readonly")
+        lang_cb["values"] = tuple(i18n.LANG_NAMES[c] for c in i18n.LANGS)
+        lang_cb.bind("<<ComboboxSelected>>", self._on_lang_change)
+        lang_cb.pack(side="left", padx=(4, 0))
         tk.Label(header,
-                 text="帮你把微信里收到的文件，按类型分好类，整理到桌面文件夹（微信里的原文件不会被改动）",
-                 bg="#1a73e8", fg="white", font=("Microsoft YaHei UI", 10, "bold"),
-                 anchor="w", padx=16).pack(anchor="w", pady=(0, 10))
+                 text=i18n.t("app_subtitle"),
+                 bg="#1a73e8", fg="white", font=i18n.ui_font(10, "bold"),
+                 anchor="w", padx=16,
+                 wraplength=900, justify="left").pack(anchor="w", pady=(0, 10))
 
         # 状态栏（底部常驻）
-        self.status = tk.StringVar(value="就绪")
+        self.status = tk.StringVar(value=i18n.t("status.ready"))
         ttk.Label(self.master, textvariable=self.status, relief="sunken",
                   anchor="w").pack(fill="x", side="bottom")
 
@@ -911,144 +950,146 @@ class OrganizerApp:
         scroll.pack(side="right", fill="y")
 
         # ===== ① 选择微信文件夹 =====
-        step1 = self._step_frame(content, "① 选择微信文件所在的文件夹")
+        step1 = self._step_frame(content, i18n.t("step1.title"))
         row = ttk.Frame(step1)
         row.pack(fill="x", padx=8, pady=(4, 0))
-        ttk.Label(row, text="微信文件夹：").pack(side="left")
+        ttk.Label(row, text=i18n.t("src.label")).pack(side="left")
         ttk.Entry(row, textvariable=self.source_dir, width=70,
                   state="readonly").pack(side="left", fill="x", expand=True,
                                           padx=4)
-        ttk.Button(row, text="换个文件夹", command=self.browse_source).pack(
-            side="left", padx=4)
+        ttk.Button(row, text=i18n.t("src.browse"),
+                   command=self.browse_source).pack(side="left", padx=4)
         self.src_hint = ttk.Label(step1, text="", foreground="#b00020")
         self.src_hint.pack(anchor="w", padx=10, pady=(2, 0))
         if not self.source_dir.get().strip():
-            self.src_hint.configure(
-                text="未自动找到微信文件夹，请点「换个文件夹」手动选择")
+            self.src_hint.configure(text=i18n.t("src.not_found"))
         # 多账号合并扫描提示（扫描完成后填充）
-        self.acct_hint = ttk.Label(step1, text="", foreground="#1a73e8")
+        self.acct_hint = ttk.Label(step1, text="", foreground="#1a73e8",
+                                   wraplength=880, justify="left")
         self.acct_hint.pack(anchor="w", padx=10, pady=(2, 0))
-        self.scan_btn = ttk.Button(step1, text="重新扫描",
+        self.scan_btn = ttk.Button(step1, text=i18n.t("step1.rescan"),
                                    command=self.scan)
         self.scan_btn.pack(anchor="w", padx=8, pady=(4, 8))
         ttk.Separator(step1, orient="horizontal").pack(fill="x", padx=8, pady=2)
 
         # ===== ② 选择要整理的文件类型 =====
-        step2 = self._step_frame(content, "② 选择要整理的文件类型（默认全部）")
+        step2 = self._step_frame(content, i18n.t("step2.title"))
         chips = ttk.Frame(step2)
         chips.pack(fill="x", padx=8, pady=6)
         for c in CATEGORIES:
             if c == ENCRYPTED_CAT:
                 continue  # 微信加密文件单独一行展示，并附说明
-            ttk.Checkbutton(chips, text=c, variable=self.cat_enabled[c],
+            ttk.Checkbutton(chips, text=i18n.cat_name(c),
+                            variable=self.cat_enabled[c],
                             command=self._refresh_will).pack(
                 side="left", padx=6, pady=2)
         # 微信加密文件：单独一行，明确说明复制后可能无法直接打开
         enc_row = ttk.Frame(step2)
         enc_row.pack(fill="x", padx=8, pady=(2, 6))
-        ttk.Checkbutton(enc_row, text="微信加密文件",
+        ttk.Checkbutton(enc_row, text=i18n.cat_name(ENCRYPTED_CAT),
                         variable=self.cat_enabled[ENCRYPTED_CAT],
                         command=self._on_encrypted_toggle).pack(side="left", padx=6)
-        ttk.Label(enc_row,
-                  text="（微信收藏/附件，已被加密，复制后无法直接打开；勾选后可在文件清单右键查看说明）",
-                  foreground="#888888",
-                  font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(0, 6))
+        ttk.Label(enc_row, text=i18n.t("step2.enc_hint"),
+                  foreground="#888888", font=i18n.ui_font(9),
+                  wraplength=760, justify="left").pack(side="left", padx=(0, 6))
 
         # 高级选项（默认折叠）
         _, adv_body, _ = self._make_collapsible(
-            step2, "高级选项（整理方式 / 去重 / 扫描范围 / 筛选）",
-            default_open=False)
+            step2, i18n.t("adv.title"), default_open=False)
         # 整理方式
         la = ttk.Frame(adv_body)
         la.pack(fill="x", padx=8, pady=4)
-        ttk.Label(la, text="整理方式：").pack(side="left", padx=(0, 4))
+        ttk.Label(la, text=i18n.t("adv.scheme")).pack(side="left", padx=(0, 4))
         cb = ttk.Combobox(la, textvariable=self.scheme, width=22,
                           state="readonly")
-        cb["values"] = tuple(SCHEME_LABELS.keys())
+        cb["values"] = tuple(i18n.scheme_label(k) for k in SCHEME_KEYS)
         cb.bind("<<ComboboxSelected>>", self._on_scheme_change)
         cb.pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(la, text="去重（相同内容只保留一份）",
+        ttk.Checkbutton(la, text=i18n.t("adv.dedupe"),
                         variable=self.dedupe).pack(side="left", padx=(4, 8))
         self.scheme_preview = ttk.Label(
-            adv_body, text="", foreground="#666666", wraplength=820)
+            adv_body, text="", foreground="#666666", wraplength=820,
+            justify="left")
         self.scheme_preview.pack(anchor="w", padx=10, pady=(0, 6))
         # 扫描范围
         lm = ttk.Frame(adv_body)
         lm.pack(fill="x", padx=8, pady=2)
-        ttk.Label(lm, text="扫描范围：").pack(side="left", padx=(0, 4))
-        ttk.Radiobutton(lm, text="只整理微信收到的文件",
+        ttk.Label(lm, text=i18n.t("adv.scan_scope")).pack(side="left",
+                                                          padx=(0, 4))
+        ttk.Radiobutton(lm, text=i18n.t("adv.scan_received"),
                         variable=self.deep_scan, value=False,
                         command=self._on_scan_mode_change).pack(
             side="left", padx=4)
-        ttk.Radiobutton(lm, text="扫描整个文件夹（适合新版微信）",
+        ttk.Radiobutton(lm, text=i18n.t("adv.scan_whole"),
                         variable=self.deep_scan, value=True,
                         command=self._on_scan_mode_change).pack(
             side="left", padx=4)
-        ttk.Checkbutton(lm, text="合并扫描其他微信账号（多账号时有用）",
+        ttk.Checkbutton(lm, text=i18n.t("adv.merge"),
                         variable=self.merge_accounts,
                         command=self.scan).pack(side="left", padx=(12, 4))
         # 时间筛选
         lf = ttk.Frame(adv_body)
         lf.pack(fill="x", padx=8, pady=2)
-        ttk.Label(lf, text="时间范围：").pack(side="left", padx=(0, 4))
+        ttk.Label(lf, text=i18n.t("adv.time_range")).pack(side="left",
+                                                          padx=(0, 4))
         cb_t = ttk.Combobox(lf, textvariable=self.time_range, width=14,
                             state="readonly")
-        cb_t["values"] = tuple(TIME_RANGES)
+        cb_t["values"] = tuple(i18n.time_label(k) for k in TIME_RANGE_KEYS)
         cb_t.bind("<<ComboboxSelected>>", self._on_time_range_change)
         cb_t.pack(side="left", padx=(0, 6))
-        ttk.Label(lf, text="起：").pack(side="left")
+        ttk.Label(lf, text=i18n.t("adv.time_from")).pack(side="left")
         self.date_from_entry = ttk.Entry(lf, textvariable=self.date_from,
                                          width=12, state="disabled")
         self.date_from_entry.pack(side="left", padx=(0, 4))
-        ttk.Label(lf, text="止：").pack(side="left")
+        ttk.Label(lf, text=i18n.t("adv.time_to")).pack(side="left")
         self.date_to_entry = ttk.Entry(lf, textvariable=self.date_to,
                                         width=12, state="disabled")
         self.date_to_entry.pack(side="left", padx=(0, 4))
-        ttk.Label(lf, text="（自定义时填 YYYY-MM-DD）").pack(side="left")
+        ttk.Label(lf, text=i18n.t("adv.time_hint")).pack(side="left")
         self._on_time_range_change()
         # 大小筛选
         ls = ttk.Frame(adv_body)
         ls.pack(fill="x", padx=8, pady=(2, 6))
-        ttk.Label(ls, text="文件大小：").pack(side="left", padx=(0, 4))
+        ttk.Label(ls, text=i18n.t("adv.size")).pack(side="left", padx=(0, 4))
         cb_s = ttk.Combobox(ls, textvariable=self.size_filter, width=14,
                             state="readonly")
-        cb_s["values"] = tuple(SIZE_FILTERS)
+        cb_s["values"] = tuple(i18n.size_label(k) for k in SIZE_FILTER_KEYS)
         cb_s.bind("<<ComboboxSelected>>", self._on_size_filter_change)
         cb_s.pack(side="left", padx=(0, 6))
-        ttk.Label(ls, text="最小(MB)：").pack(side="left")
+        ttk.Label(ls, text=i18n.t("adv.size_min")).pack(side="left")
         self.min_mb_entry = ttk.Entry(ls, textvariable=self.min_mb,
                                       width=12, state="disabled")
         self.min_mb_entry.pack(side="left", padx=(0, 4))
-        ttk.Label(ls, text="（选「自定义(MB)」时可用）").pack(side="left")
+        ttk.Label(ls, text=i18n.t("adv.size_hint")).pack(side="left")
         self._on_size_filter_change()
 
         # ===== ③ 预览并整理 =====
-        step3 = self._step_frame(content, "③ 预览并整理")
-        self.preview_var = tk.StringVar(value="（请先扫描微信文件夹）")
+        step3 = self._step_frame(content, i18n.t("step3.title"))
+        self.preview_var = tk.StringVar(value=i18n.t("preview.empty"))
         tk.Label(step3, textvariable=self.preview_var,
-                 font=("Microsoft YaHei UI", 11, "bold"),
+                 font=i18n.ui_font(11, "bold"),
                  fg="#1a73e8").pack(anchor="w", padx=10, pady=(6, 2))
 
         # 文件清单（默认折叠）
         _, file_body, self.file_list_title = self._make_collapsible(
-            step3, "查看文件清单", default_open=False)
+            step3, i18n.t("files.title"), default_open=False)
         self.file_notebook = ttk.Notebook(file_body)
         self.file_notebook.pack(fill="both", expand=True, padx=10, pady=6)
 
         # 原始文件页
         f_orig = ttk.Frame(self.file_notebook)
-        self.file_notebook.add(f_orig, text="原始文件")
+        self.file_notebook.add(f_orig, text=i18n.t("tab.original"))
         fcols = ("name", "cat", "acct", "size", "mtime", "status")
         # 「微信账号」列默认隐藏，仅当扫描到多个账号时才显示
         self.tree_files = ttk.Treeview(
             f_orig, columns=fcols, show="headings", height=8,
             displaycolumns=("name", "cat", "size", "mtime", "status"))
-        self.tree_files.heading("name", text="文件名")
-        self.tree_files.heading("cat", text="类别")
-        self.tree_files.heading("acct", text="微信账号")
-        self.tree_files.heading("size", text="大小")
-        self.tree_files.heading("mtime", text="修改时间")
-        self.tree_files.heading("status", text="状态")
+        self.tree_files.heading("name", text=i18n.t("col.name"))
+        self.tree_files.heading("cat", text=i18n.t("col.cat"))
+        self.tree_files.heading("acct", text=i18n.t("col.acct"))
+        self.tree_files.heading("size", text=i18n.t("col.size"))
+        self.tree_files.heading("mtime", text=i18n.t("col.mtime"))
+        self.tree_files.heading("status", text=i18n.t("col.status"))
         self.tree_files.column("name", width=260)
         self.tree_files.column("cat", width=90)
         self.tree_files.column("acct", width=120)
@@ -1063,15 +1104,15 @@ class OrganizerApp:
 
         # 归类副本页
         f_out = ttk.Frame(self.file_notebook)
-        self.file_notebook.add(f_out, text="归类副本")
+        self.file_notebook.add(f_out, text=i18n.t("tab.copies"))
         ocols = ("name", "cat", "size", "mtime", "src")
         self.tree_outputs = ttk.Treeview(f_out, columns=ocols, show="headings",
                                          height=8)
-        self.tree_outputs.heading("name", text="文件名")
-        self.tree_outputs.heading("cat", text="类别")
-        self.tree_outputs.heading("size", text="大小")
-        self.tree_outputs.heading("mtime", text="修改时间")
-        self.tree_outputs.heading("src", text="原始文件路径")
+        self.tree_outputs.heading("name", text=i18n.t("col.name"))
+        self.tree_outputs.heading("cat", text=i18n.t("col.cat"))
+        self.tree_outputs.heading("size", text=i18n.t("col.size"))
+        self.tree_outputs.heading("mtime", text=i18n.t("col.mtime"))
+        self.tree_outputs.heading("src", text=i18n.t("col.src"))
         self.tree_outputs.column("name", width=200)
         self.tree_outputs.column("cat", width=70)
         self.tree_outputs.column("size", width=90)
@@ -1093,7 +1134,7 @@ class OrganizerApp:
         self.file_menu = Menu(self.master, tearoff=0)
 
         # ===== 内嵌缩略图预览（选中图片文件即显示） =====
-        thumb_box = ttk.LabelFrame(file_body, text="图片预览")
+        thumb_box = ttk.LabelFrame(file_body, text=i18n.t("thumb.title"))
         thumb_box.pack(fill="x", padx=10, pady=(0, 8))
         inner = ttk.Frame(thumb_box)
         inner.pack(fill="x", padx=8, pady=6)
@@ -1102,14 +1143,12 @@ class OrganizerApp:
         self.thumb_label.pack(side="left", padx=(0, 10))
         self.thumb_info = tk.Label(
             inner,
-            text="选中一个图片文件，这里会显示缩略图；双击可看大图。",
-            fg="#666666", font=("Microsoft YaHei UI", 9),
+            text=i18n.t("thumb.hint"),
+            fg="#666666", font=i18n.ui_font(9),
             justify="left", anchor="nw", wraplength=520)
         self.thumb_info.pack(side="left", fill="both", expand=True)
         if not PIL_AVAILABLE:
-            self.thumb_info.configure(
-                text="未检测到图片解码库（Pillow），缩略图预览不可用；"
-                     "双击图片仍可用系统默认程序打开。")
+            self.thumb_info.configure(text=i18n.t("thumb.no_pillow"))
 
         # 进度条
         self.progress = ttk.Progressbar(step3, mode="indeterminate")
@@ -1117,34 +1156,34 @@ class OrganizerApp:
 
         # 大号主按钮：开始整理
         self.organize_btn = tk.Button(
-            step3, text="开始整理",
+            step3, text=i18n.t("organize.btn"),
             bg="#1a73e8", fg="white", activebackground="#1558b0",
-            font=("Microsoft YaHei UI", 12, "bold"), height=2,
+            font=i18n.ui_font(12, "bold"), height=2,
             command=self.apply_organize, state="disabled")
         self.organize_btn.pack(fill="x", padx=20, pady=(6, 2))
         ttk.Checkbutton(
-            step3, text="整理后顺便清理微信原文件（移入回收站，可恢复）",
+            step3, text=i18n.t("organize.clean_check"),
             variable=self.clean_after).pack(anchor="w", padx=24, pady=(2, 0))
-        ttk.Label(step3,
-                  text="整理结果会保存到桌面上的「微信文件整理」文件夹；不勾选上面的清理，微信原文件就保持不变。",
-                  foreground="#666666", font=("Microsoft YaHei UI", 9)).pack(
+        ttk.Label(step3, text=i18n.t("organize.footnote"),
+                  foreground="#666666", font=i18n.ui_font(9),
+                  wraplength=880, justify="left").pack(
             anchor="w", padx=22, pady=(0, 6))
 
         # 整理后的次要操作
         act = ttk.Frame(step3)
         act.pack(fill="x", padx=10, pady=(0, 8))
         self.open_dest_btn = ttk.Button(
-            act, text="打开整理好的文件夹", command=self.open_dest_folder)
+            act, text=i18n.t("btn.open_dest"), command=self.open_dest_folder)
         self.open_dest_btn.pack(side="left", padx=4)
-        self.clear_btn = ttk.Button(act, text="清空整理结果",
+        self.clear_btn = ttk.Button(act, text=i18n.t("btn.clear"),
                                     command=self.clear_output)
         self.clear_btn.pack(side="left", padx=4)
         self.del_orig_btn = ttk.Button(
-            act, text="清理微信原文件（回收站）", command=self.delete_originals,
+            act, text=i18n.t("btn.clean_orig"), command=self.delete_originals,
             state="disabled")
         self.del_orig_btn.pack(side="left", padx=4)
         self.update_btn = ttk.Button(
-            act, text="检查更新",
+            act, text=i18n.t("btn.check_update"),
             command=lambda: self._check_update(verbose=True))
         self.update_btn.pack(side="left", padx=4)
 
@@ -1152,13 +1191,13 @@ class OrganizerApp:
         act2 = ttk.Frame(step3)
         act2.pack(fill="x", padx=10, pady=(0, 8))
         self.dup_btn = ttk.Button(
-            act2, text="查找重复文件（清理微信里重复占空间的）",
+            act2, text=i18n.t("btn.find_dup"),
             command=self.find_duplicates)
         self.dup_btn.pack(side="left", padx=4)
 
         # 日志（默认折叠）
         _, log_body, _ = self._make_collapsible(
-            content, "查看运行日志", default_open=False)
+            content, i18n.t("log.title"), default_open=False)
         self.logbox = scrolledtext.ScrolledText(
             log_body, height=6, state="disabled", wrap="word")
         self.logbox.pack(fill="both", expand=True, padx=8, pady=4)
@@ -1166,17 +1205,109 @@ class OrganizerApp:
         # 初始化整理方式示例
         self._update_scheme_preview()
         self._update_preview_count()
-
-        # 启动后静默检查更新（仅状态栏提示，不打扰）
-        self.master.after(2000, lambda: self._check_update(verbose=False))
-
-        # 启动后自动扫描（源目录有效时才扫，让用户打开就看到结果）
-        src = self.source_dir.get().strip()
-        if src and os.path.isdir(src):
-            self.master.after(1200, self.scan)
+        self._refresh_acct_hint()
 
         # 关闭窗口时保存当前设置
         self.master.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        # 切换语言导致的重建：不再重复自动扫描 / 更新检查
+        if not self._rebuilding:
+            # 启动后静默检查更新（仅状态栏提示，不打扰）
+            self.master.after(2000, lambda: self._check_update(verbose=False))
+            # 启动后自动扫描（源目录有效时才扫，让用户打开就看到结果）
+            src = self.source_dir.get().strip()
+            if src and os.path.isdir(src):
+                self.master.after(1200, self.scan)
+        else:
+            self._restore_after_rebuild()
+
+    # ---------- 语言切换 ----------
+    def _on_lang_change(self, event=None):
+        """切换界面语言：重建整个界面，保留已扫描结果与用户勾选。"""
+        code = i18n.lang_code_of_name(self.lang_var.get())
+        if not code or code == i18n.get_lang():
+            return
+
+        # 必须在切换语言之前把显示名换算成内部 key，否则旧语言的显示名
+        # 在新语言下解析不出 key，会被误判成默认值。
+        scheme_key = self._scheme_key()
+        time_key = self._time_key()
+        size_key = self._size_key()
+        cats = {c: v.get() for c, v in self.cat_enabled.items()}
+        src = self.source_dir.get()
+        # 输出目录若仍是「当前语言的默认值」，切换语言时跟着一起换
+        dest_is_default = (not self.dest_dir.get().strip()
+                           or self.dest_dir.get() == default_output_dir())
+
+        i18n.set_lang(code)
+        self.lang_code = i18n.get_lang()
+        self._save_config()
+
+        # 缩略图缓存里的 PhotoImage 绑在旧控件上，必须清空
+        self._thumb_cache = {}
+        self._thumb_image = None
+        for w in list(self.master.winfo_children()):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+
+        self._rebuilding = True
+        self._build_ui()
+        self._rebuilding = False
+
+        self.master.title(i18n.t("app_title"))
+        self.scheme.set(i18n.scheme_label(scheme_key))
+        self.time_range.set(i18n.time_label(time_key))
+        self.size_filter.set(i18n.size_label(size_key))
+        self.source_dir.set(src)
+        if dest_is_default:
+            self.dest_dir.set(default_output_dir())
+        for c, v in cats.items():
+            if c in self.cat_enabled:
+                self.cat_enabled[c].set(v)
+
+    def _restore_after_rebuild(self):
+        """重建界面后恢复扫描结果、按钮状态与提示。"""
+        self.status.set(i18n.t("status.ready"))
+        if not self.source_dir.get().strip():
+            self.src_hint.configure(text=i18n.t("src.not_found"))
+        if getattr(self, "records", None):
+            self.organize_btn.configure(state="normal")
+            self.del_orig_btn.configure(
+                state="normal" if self.file_list else "disabled")
+            self._populate_file_list(self.records)
+            if self.copy_map:
+                self._populate_output_list_from_copy_map()
+            else:
+                self._populate_output_list(self.output_list)
+            self._update_preview_count()
+            self.status.set(i18n.t("status.scan_done"))
+
+    def _refresh_acct_hint(self):
+        """按当前语言刷新多账号合并扫描提示与「微信账号」列。"""
+        accounts = getattr(self, "_accounts", []) or []
+        if len(accounts) > 1:
+            self.tree_files.configure(
+                displaycolumns=("name", "cat", "acct", "size", "mtime",
+                                "status"))
+            self.acct_hint.configure(
+                text=i18n.t("log.merged_accounts")
+                % (len(accounts), i18n.join_list(accounts)))
+        else:
+            self.tree_files.configure(
+                displaycolumns=("name", "cat", "size", "mtime", "status"))
+            self.acct_hint.configure(text="")
+
+    # ---------- 内部 key 读取（显示名随语言变化，内部一律用 key） ----------
+    def _scheme_key(self):
+        return i18n.scheme_key_of_label(self.scheme.get())
+
+    def _time_key(self):
+        return i18n.time_key_of_label(self.time_range.get())
+
+    def _size_key(self):
+        return i18n.size_key_of_label(self.size_filter.get())
 
     def log(self, msg):
         self.logbox.configure(state="normal")
@@ -1194,7 +1325,7 @@ class OrganizerApp:
 
     # ---------- 浏览 ----------
     def browse_source(self):
-        d = filedialog.askdirectory(title="选择微信文件目录")
+        d = filedialog.askdirectory(title=i18n.t("dialog.src_title"))
         if d:
             self.source_dir.set(d)
             self.src_hint.configure(text="")
@@ -1210,7 +1341,7 @@ class OrganizerApp:
             self.master.after(300, self.scan)
 
     def browse_dest(self):
-        d = filedialog.askdirectory(title="选择归类输出目录")
+        d = filedialog.askdirectory(title=i18n.t("dialog.dest_title"))
         if d:
             self.dest_dir.set(d)
 
@@ -1220,19 +1351,19 @@ class OrganizerApp:
             return
         root = self.source_dir.get().strip()
         if not root or not os.path.isdir(root):
-            messagebox.showerror("错误", "请先选择有效的微信文件目录。")
+            messagebox.showerror(i18n.t("err.title"), i18n.t("msg.select_source"))
             return
         self.scanning = True
         self.scan_btn.configure(state="disabled")
         self.organize_btn.configure(state="disabled")
         self.progress.start()
-        self.status.set("正在扫描...")
-        self.log("开始扫描: " + root)
+        self.status.set(i18n.t("status.scanning"))
+        self.log(i18n.t("log.start_scan") + root)
 
         # 未检测到传统结构时，自动启用兼容模式
         if not discover_accounts(root) and not self.deep_scan.get():
             self.deep_scan.set(True)
-            self.log("[INFO] 未检测到传统 FileStorage/File 结构，已自动启用兼容模式（递归扫描）。")
+            self.log(i18n.t("log.auto_compat"))
 
         # 多微信账号合并扫描：把电脑上探测到的其他微信根目录一起纳入
         roots = [root]
@@ -1242,11 +1373,11 @@ class OrganizerApp:
                     roots.append(d)
         self.roots = roots
         if len(roots) > 1:
-            self.log("[INFO] 多账号合并扫描已开启，共 %d 个微信目录：" % len(roots))
+            self.log(i18n.t("log.merge_on") % len(roots))
             for d in roots:
                 self.log("       - " + d)
         else:
-            self.log("[INFO] 未发现其他微信账号目录，只扫描当前选择的文件夹。")
+            self.log(i18n.t("log.merge_off"))
 
         threading.Thread(target=self._do_scan, args=(roots,), daemon=True).start()
 
@@ -1257,8 +1388,8 @@ class OrganizerApp:
         if not roots:
             roots = [""]
         recursive = self.deep_scan.get()
-        self.log("[INFO] 扫描模式：%s" % ("扫描整个文件夹" if recursive
-                                       else "只整理微信收到的文件"))
+        self.log(i18n.t("log.scan_mode") % (i18n.t("mode.whole") if recursive
+                                       else i18n.t("mode.received")))
 
         files = []
         seen = set()
@@ -1279,7 +1410,7 @@ class OrganizerApp:
         for root in roots:
             got = collect_sources(root, include_media=False, scan_all=False,
                                   recursive=recursive)
-            self.log("[INFO]   %s -> %d 个文件" % (root, _merge(got, files)))
+            self.log(i18n.t("log.per_root") % (root, _merge(got, files)))
 
         raw_count = len(files)
         files = self._apply_time_filter(files)
@@ -1331,24 +1462,23 @@ class OrganizerApp:
         self.progress.stop()
         self.scan_btn.configure(state="normal")
         self.organize_btn.configure(state="normal")
-        self.status.set("未发现可归类的文件")
+        self.status.set(i18n.t("status.no_files"))
 
         # 把无结果原因显示得更具体，方便用户自查
         if raw_count == 0:
-            detail = "该目录下没找到可整理的非系统文件。"
+            detail = i18n.t("empty.detail_none")
         elif after_time == 0:
-            detail = "时间筛选把文件都排除了，试试把时间范围改成「全部」。"
+            detail = i18n.t("empty.detail_time")
         elif after_size == 0:
-            detail = "大小筛选把文件都排除了，试试把文件大小改成「全部」。"
+            detail = i18n.t("empty.detail_size")
         else:
-            detail = "文件可能被微信系统扩展名过滤。"
-        self.preview_var.set("没有发现可以整理的文件（%s）" % detail)
-        self.log("[SKIP] 未发现可归类的文件。")
-        self.log("[INFO] 扫描统计：原始命中 %d → 时间筛选后 %d → 大小筛选后 %d"
-                 % (raw_count, after_time, after_size))
-        self.log("提示：%s" % detail)
-        self.log("      如果微信文件在新版自定义目录，请展开「高级选项」选择「扫描整个文件夹」。")
-        self.log("      当前扫描目录：%s" % root)
+            detail = i18n.t("empty.detail_ext")
+        self.preview_var.set(i18n.t("empty.preview") % detail)
+        self.log(i18n.t("log.skip_no_files"))
+        self.log(i18n.t("log.scan_stats") % (raw_count, after_time, after_size))
+        self.log(i18n.t("log.hint") % detail)
+        self.log(i18n.t("log.hint_compat"))
+        self.log(i18n.t("log.cur_dir") % root)
 
     def _on_scan_done(self, roots, enc_count=0):
         self.scanning = False
@@ -1368,7 +1498,7 @@ class OrganizerApp:
                 displaycolumns=("name", "cat", "acct", "size", "mtime",
                                 "status"))
             self.acct_hint.configure(
-                text="已合并扫描 %d 个微信账号：%s（文件清单里可看到每个文件属于哪个账号）"
+                text=i18n.t("log.merged_accounts")
                      % (len(accounts), "、".join(accounts)))
         else:
             self.tree_files.configure(
@@ -1397,28 +1527,27 @@ class OrganizerApp:
 
         self._update_preview_count()
 
-        self.log("扫描完成: 共 %d 个文件，总大小 %s" % (total, human(total_size)))
+        self.log(i18n.t("log.scan_done") % (total, human(total_size)))
         if len(accounts) > 1:
-            self.log("按微信账号: " + "，".join(
-                "%s %d" % (a, sum(1 for r in records if r.get("account") == a))
+            self.log(i18n.t("log.by_account") + i18n.join_list(
+                i18n.t("log.account_entry")
+                % (a, sum(1 for r in records if r.get("account") == a))
                 for a in accounts))
-        self.log("按类型: " + "，".join(
-            "%s %d" % (k, v[0]) for k, v in sorted(by_cat.items(),
-                                                   key=lambda kv: -kv[1][1])))
+        self.log(i18n.t("log.by_cat") + i18n.join_list(
+            i18n.t("log.cat_entry")
+            % (i18n.cat_name(k), v[0])
+            for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1][1])))
         if dup_count:
-            self.log("发现重复文件 %d 个，去重可节省 %s（勾选「去重」后归类会跳过重复项）"
-                     % (dup_count, human(dup_recover)))
+            self.log(i18n.t("log.dup_found") % (dup_count, human(dup_recover)))
         if enc_count:
-            self.log("另检测到 %d 个微信加密文件（收藏/附件），已被微信私有加密存储，"
-                     "原文件名与内容均无法直接读取；如需备份请在「②」勾选「微信加密文件」"
-                     "（复制后可能无法直接打开）。" % enc_count)
-        self.log("预览就绪。点击「开始整理」将勾选类别复制到输出目录（源文件不动）。")
-        self.status.set("扫描完成，可整理")
+            self.log(i18n.t("log.enc_found") % enc_count)
+        self.log(i18n.t("log.preview_ready"))
+        self.status.set(i18n.t("status.scan_done"))
 
     def _status_of(self, rec):
         if rec["path"] in self.copy_map and os.path.exists(self.copy_map[rec["path"]]):
-            return "已归类"
-        return "待归类"
+            return i18n.t("status.organized")
+        return i18n.t("status.pending")
 
     def _populate_file_list(self, records):
         self.tree_files.delete(*self.tree_files.get_children())
@@ -1430,14 +1559,14 @@ class OrganizerApp:
             try:
                 mt = datetime.fromtimestamp(r["mtime"]).strftime("%Y-%m-%d %H:%M")
             except OSError:
-                mt = "未知"
+                mt = i18n.t("unknown")
             name = os.path.basename(r["path"])
             if r.get("encrypted"):
                 # 加密文件无原文件名，用哈希名占位并明确标注
-                name = "%s（微信加密）" % name
+                name = i18n.t("enc.suffix") % name
             self.tree_files.insert(
                 "", "end", iid=str(i),
-                values=(name, r["cat"], r.get("account", ""),
+                values=(name, i18n.cat_name(r["cat"]), r.get("account", ""),
                         human(r["size"]), mt, self._status_of(r)))
 
     def _populate_output_list(self, outputs):
@@ -1447,36 +1576,26 @@ class OrganizerApp:
             try:
                 mt = datetime.fromtimestamp(r["mtime"]).strftime("%Y-%m-%d %H:%M")
             except OSError:
-                mt = "未知"
+                mt = i18n.t("unknown")
             self.tree_outputs.insert(
                 "", "end", iid="out-%d" % i,
-                values=(os.path.basename(r["dst"]), r["cat"],
+                values=(os.path.basename(r["dst"]), i18n.cat_name(r["cat"]),
                         human(r["size"]), mt, r["src"]))
 
     def _encrypted_explain_text(self):
-        return (
-            "这是微信的「加密存储」文件，不是普通文件：\n\n"
-            "· 文件名被替换成一串哈希，看不到原来的名字\n"
-            "· 文件内容被微信私有加密，双击、复制出来都打不开\n\n"
-            "为什么工具还会把它列出来？\n"
-            "只是为了让你「看到」微信里存了哪些文件，方便你判断。\n\n"
-            "想真正使用这些文件，正确做法：\n"
-            "1. 打开电脑版微信 → 文件管理 / 聊天记录\n"
-            "2. 找到对应文件，右键 → 「另存为」到桌面或普通文件夹\n"
-            "3. 微信会自动解密并还原文件名\n"
-            "4. 另存出来的文件，再用本工具整理即可\n\n"
-            "也可以先「复制文件路径」，去微信里对照定位。")
+        return i18n.t("enc.body")
 
     def _on_encrypted_toggle(self):
         # 勾选「微信加密文件」时提示一次说明；取消勾选不提示
         if self.cat_enabled[ENCRYPTED_CAT].get() and not self._enc_warned:
             self._enc_warned = True
             messagebox.showinfo(
-                "关于「微信加密文件」", self._encrypted_explain_text())
+                i18n.t("enc.dialog_title"), self._encrypted_explain_text())
         self._refresh_will()
 
     def _explain_encrypted(self):
-        messagebox.showinfo("这是什么文件？", self._encrypted_explain_text())
+        messagebox.showinfo(i18n.t("enc.what_title"),
+                            self._encrypted_explain_text())
 
     def _refresh_will(self):
         # 勾选变化会影响「哪些文件进入清单」，因此整表重刷（而非只改某一列）
@@ -1511,17 +1630,17 @@ class OrganizerApp:
     def _update_preview_count(self):
         """更新 ③ 处的预览文字与文件清单标题。"""
         if not getattr(self, "records", None):
-            self.preview_var.set("（请先扫描微信文件夹）")
+            self.preview_var.set(i18n.t("preview.empty"))
             if getattr(self, "file_list_title", None) is not None:
-                self.file_list_title.set("查看文件清单")
+                self.file_list_title.set(i18n.t("files.title"))
             return
         will_records = [r for r in self.records if self.cat_enabled[r["cat"]].get()]
         will = len(will_records)
         total_size = sum(r["size"] for r in will_records)
         self.preview_var.set(
-            "将整理 %d 个文件，共 %s（已按你勾选的类型）" % (will, human(total_size)))
+            i18n.t("preview.count") % (will, human(total_size)))
         if getattr(self, "file_list_title", None) is not None:
-            self.file_list_title.set("查看文件清单（%d 个）" % will)
+            self.file_list_title.set(i18n.t("files.title_count") % will)
 
     # ---------- 归类 ----------
     def apply_organize(self):
@@ -1529,34 +1648,30 @@ class OrganizerApp:
             return
         dest = self.dest_dir.get().strip()
         if not dest:
-            messagebox.showerror("错误", "请先选择输出目录。")
+            messagebox.showerror(i18n.t("err.title"), i18n.t("msg.select_dest"))
             return
         enabled = [r for r in self.records if self.cat_enabled[r["cat"]].get()]
         if not enabled:
-            messagebox.showwarning("提示", "没有勾选任何类别，无法整理。")
+            messagebox.showwarning(i18n.t("warn.title"),
+                                   i18n.t("msg.no_category"))
             return
         n = len(enabled)
         if self.clean_after.get():
-            msg = ("即将把 %d 个文件（已勾选类别）复制到:\n%s\n\n"
-                   "整理完成后，会把【已成功复制的】微信原始文件移入回收站"
-                   "（可在回收站恢复），释放微信占用的空间。\n是否继续？"
-                   % (n, dest))
+            msg = i18n.t("confirm.organize_clean") % (n, dest)
         else:
-            msg = ("即将把 %d 个文件（已勾选类别）复制到:\n%s\n\n"
-                   "微信里的原文件不会被删除或移动（仅复制）。\n是否继续？"
-                   % (n, dest))
-        ans = messagebox.askyesno("确认整理", msg)
+            msg = i18n.t("confirm.organize_copy") % (n, dest)
+        ans = messagebox.askyesno(i18n.t("confirm.organize_title"), msg)
         if not ans:
             return
         self.scan_btn.configure(state="disabled")
         self.organize_btn.configure(state="disabled")
         self.progress.start()
-        self.status.set("正在整理...")
-        self.log("开始整理到: " + dest)
+        self.status.set(i18n.t("status.organizing"))
+        self.log(i18n.t("log.start_organize") + dest)
         threading.Thread(target=self._do_apply, args=(dest,), daemon=True).start()
 
     def _do_apply(self, dest):
-        label = self.scheme.get()
+        scheme = self._scheme_key()
         dedupe = self.dedupe.get()
         os.makedirs(dest, exist_ok=True)
         used = set()
@@ -1572,14 +1687,14 @@ class OrganizerApp:
                 continue
             seen_hash.add(r["hash"])
             fname = os.path.basename(r["path"])
-            rel = preset_rel(SCHEME_LABELS.get(label, "type"), r["cat"],
-                             r["month"], fname)
+            rel = preset_rel(scheme, r["cat"], r["month"], fname)
             dp = dest_path(dest, rel, used)
             try:
                 os.makedirs(os.path.dirname(dp), exist_ok=True)
                 shutil.copy2(r["path"], dp)
             except OSError as e:
-                self.master.after(0, lambda m=str(e): self.log("[WARN] 复制失败: " + m))
+                self.master.after(0, lambda m=str(e): self.log(
+                    i18n.t("log.copy_failed") + m))
                 continue
             # 副本完整性校验：核对复制前后内容哈希，确保副本可安全使用
             if sha256_of(dp) != r["hash"]:
@@ -1589,7 +1704,7 @@ class OrganizerApp:
                     pass
                 verify_failed += 1
                 self.master.after(0, lambda f=fname: self.log(
-                    "[WARN] 副本校验未通过（已丢弃，不影响源文件）: " + f))
+                    i18n.t("log.verify_failed") + f))
                 continue
             self.copy_map[r["path"]] = dp
             copied += 1
@@ -1611,7 +1726,7 @@ class OrganizerApp:
                 for p, reason in failures:
                     self.master.after(
                         0, lambda p=p, reason=reason: self.log(
-                            "[WARN] 清理原始文件失败: " + p + " (" + reason + ")"))
+                            i18n.t("log.clean_failed") + p + " (" + reason + ")"))
         self.master.after(0, self._on_apply_done, dest, copied,
                           skipped_dup, skipped_cat, verify_failed,
                           cleaned, released)
@@ -1625,27 +1740,32 @@ class OrganizerApp:
         acct_of = {}
         for r in (getattr(self, "records", None) or []):
             acct_of[os.path.normpath(r["path"]).lower()] = r.get("account", "")
-        path = os.path.join(dest, "整理清单.csv")
+        path = os.path.join(dest, i18n.t("manifest.name"))
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["文件名", "类别", "微信账号", "大小",
-                            "原始路径", "整理后路径"])
+                w.writerow([i18n.t("manifest.col_name"),
+                            i18n.t("manifest.col_cat"),
+                            i18n.t("manifest.col_account"),
+                            i18n.t("manifest.col_size"),
+                            i18n.t("manifest.col_src"),
+                            i18n.t("manifest.col_dst")])
                 for src, dst in self.copy_map.items():
                     if not os.path.exists(dst):
                         continue
                     w.writerow([
                         os.path.basename(dst),
-                        cat_of(dst),
+                        i18n.cat_name(cat_of(dst)),
                         acct_of.get(os.path.normpath(src).lower(), ""),
                         human(os.path.getsize(dst)),
                         src,
                         dst,
                     ])
             self.master.after(
-                0, lambda: self.log("[INFO] 已生成整理清单: " + path))
+                0, lambda: self.log(i18n.t("log.manifest_ok") + path))
         except OSError as e:
-            self.master.after(0, lambda m=str(e): self.log("[WARN] 写入整理清单失败: " + m))
+            self.master.after(0, lambda m=str(e): self.log(
+                i18n.t("log.manifest_fail") + m))
 
     def _on_apply_done(self, dest, copied, skipped_dup, skipped_cat,
                        verify_failed=0, cleaned=0, released=0):
@@ -1660,27 +1780,25 @@ class OrganizerApp:
             self._populate_file_list(self.file_list)  # 刷新「状态」列
         self.file_notebook.select(1)              # 归类完成自动切换到「归类副本」
         self._update_preview_count()
-        self.status.set("整理完成")
-        self.log("[OK] 已整理完成，复制 %d 个文件到: %s" % (copied, dest))
+        self.status.set(i18n.t("status.organize_done"))
+        self.log(i18n.t("log.organize_done") % (copied, dest))
         if skipped_dup:
-            self.log("      去重跳过 %d 个重复文件" % skipped_dup)
+            self.log(i18n.t("log.dup_skipped") % skipped_dup)
         if skipped_cat:
-            self.log("      因未勾选类别跳过 %d 个文件" % skipped_cat)
+            self.log(i18n.t("log.cat_skipped") % skipped_cat)
         if verify_failed:
-            self.log("      %d 个文件副本校验未通过，已丢弃（源文件未受影响）" % verify_failed)
-        msg = "已复制 %d 个文件到:\n%s" % (copied, dest)
+            self.log(i18n.t("log.verify_n") % verify_failed)
+        msg = i18n.t("msg.organized") % (copied, dest)
         if cleaned:
-            self.log("[OK] 已清理 %d 个微信原始文件（回收站），释放空间 %s"
-                     % (cleaned, human(released)))
-            msg += "\n\n已清理 %d 个微信原始文件（回收站）\n释放空间 %s" % (
-                cleaned, human(released))
-        messagebox.showinfo("完成", msg)
+            self.log(i18n.t("log.cleaned") % (cleaned, human(released)))
+            msg += i18n.t("msg.cleaned_append") % (cleaned, human(released))
+        messagebox.showinfo(i18n.t("done.title"), msg)
         # 归类完成后自动打开输出文件夹，让用户立刻看到结果
         try:
             if os.path.isdir(dest):
                 open_in_system(dest)
         except Exception as e:
-            self.log("[WARN] 无法自动打开输出文件夹: " + str(e))
+            self.log(i18n.t("log.open_dest_fail") + str(e))
 
     # ---------- 预览 / 打开 ----------
     def _rec_from_iid(self, iid, tree=None):
@@ -1712,7 +1830,7 @@ class OrganizerApp:
 
     def _preview_file(self, path):
         if not os.path.exists(path):
-            messagebox.showerror("错误", "文件不存在：\n" + path)
+            messagebox.showerror(i18n.t("err.title"), i18n.t("msg.file_missing") + path)
             return
         ext = os.path.splitext(path)[1].lower()
         if ext in IMAGE_PREVIEW_EXTS:
@@ -1722,20 +1840,20 @@ class OrganizerApp:
             try:
                 open_in_system(path)
             except Exception as e:
-                self.log("[WARN] 无法打开预览: " + str(e))
+                self.log(i18n.t("log.preview_fail") + str(e))
 
     # ---------- 图片缩略图 / 大图预览 ----------
     def _open_with_system(self, path):
         try:
             open_in_system(path)
         except Exception as e:
-            self.log("[WARN] 无法用系统程序打开: " + str(e))
+            self.log(i18n.t("log.open_fail") + str(e))
 
     def _open_folder_of(self, path):
         try:
             open_in_system(os.path.dirname(path))
         except Exception as e:
-            self.log("[WARN] 无法打开所在文件夹: " + str(e))
+            self.log(i18n.t("log.open_folder_fail") + str(e))
 
     def _load_image(self, path):
         """用 Pillow 读取图片，失败返回 None。"""
@@ -1755,10 +1873,10 @@ class OrganizerApp:
         ratio = min(max_w / float(w), max_h / float(h), 1.0)
         return max(1, int(w * ratio)), max(1, int(h * ratio))
 
-    def _clear_thumb(self, msg="选中一个图片文件，这里会显示缩略图；双击可看大图。"):
+    def _clear_thumb(self, msg=i18n.t("thumb.hint")):
         self._thumb_image = None
         try:
-            self.thumb_label.configure(image="", text="缩略图", bg="#f7f7f7")
+            self.thumb_label.configure(image="", text=i18n.t("thumb.placeholder"), bg="#f7f7f7")
             self.thumb_info.configure(text=msg, fg="#666666")
         except tk.TclError:
             pass
@@ -1780,17 +1898,16 @@ class OrganizerApp:
             return
         path = rec.get("dst") if tree is self.tree_outputs else rec.get("path")
         if not path or not os.path.exists(path):
-            self._clear_thumb("文件不存在（可能已被清理）。")
+            self._clear_thumb(i18n.t("thumb.gone"))
             return
         if rec.get("encrypted"):
-            self._clear_thumb("这是微信加密文件，无法预览。\n"
-                              "请到微信里「另存为」后再查看。")
+            self._clear_thumb(i18n.t("thumb.encrypted"))
             return
         ext = os.path.splitext(path)[1].lower()
         if ext not in IMAGE_PREVIEW_EXTS:
             self._clear_thumb(
-                "这是「%s」文件，没有缩略图。\n双击可用系统默认程序打开。"
-                % (rec.get("cat") or "非图片"))
+                i18n.t("thumb.not_image")
+                % i18n.cat_name(rec.get("cat") or OTHER_CAT))
             return
         try:
             size = os.path.getsize(path)
@@ -1799,13 +1916,12 @@ class OrganizerApp:
             self._clear_thumb()
             return
         if size > THUMB_MAX_BYTES:
-            self._clear_thumb("图片太大（%s），跳过缩略图。\n"
-                              "双击可用系统默认程序打开。" % human(size))
+            self._clear_thumb(i18n.t("thumb.too_big") % human(size))
             return
         try:
             mt = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
         except OSError:
-            mt = "未知"
+            mt = i18n.t("unknown")
 
         key = (path, mtime, size)
         cached = self._thumb_cache.get(key)
@@ -1814,8 +1930,7 @@ class OrganizerApp:
         else:
             im = self._load_image(path)
             if im is None:
-                self._clear_thumb("这个图片无法解码预览。\n"
-                                  "双击试试用系统默认程序打开。")
+                self._clear_thumb(i18n.t("thumb.decode_fail"))
                 return
             w, h = im.size
             tw, th = self._fit_size(w, h, 220, 160)
@@ -1824,10 +1939,9 @@ class OrganizerApp:
                 thumb.thumbnail((tw, th))
                 img = ImageTk.PhotoImage(thumb)
             except Exception:
-                self._clear_thumb("这个图片无法解码预览。\n"
-                                  "双击试试用系统默认程序打开。")
+                self._clear_thumb(i18n.t("thumb.decode_fail"))
                 return
-            info = ("%s\n原始尺寸: %d × %d\n大小: %s\n修改时间: %s"
+            info = (i18n.t("thumb.info")
                     % (os.path.basename(path), w, h, human(size), mt))
             if len(self._thumb_cache) >= THUMB_CACHE_MAX:
                 try:
@@ -1843,7 +1957,7 @@ class OrganizerApp:
     def _show_image_preview(self, path):
         """双击图片：弹出适配屏幕的大图预览（Pillow 解码，支持 jpg/png/webp）。"""
         win = tk.Toplevel(self.master)
-        win.title("预览: " + os.path.basename(path))
+        win.title(i18n.t("preview.win_title") + os.path.basename(path))
         photo = None
         info = ""
         if PIL_AVAILABLE:
@@ -1879,13 +1993,13 @@ class OrganizerApp:
             ttk.Label(win, text=info, foreground="#666666").pack(pady=(0, 4))
         bar = ttk.Frame(win)
         bar.pack(pady=(0, 10))
-        ttk.Button(bar, text="用系统程序打开",
+        ttk.Button(bar, text=i18n.t("btn.open_system"),
                    command=lambda: self._open_with_system(path)).pack(
             side="left", padx=4)
-        ttk.Button(bar, text="打开所在文件夹",
+        ttk.Button(bar, text=i18n.t("btn.open_folder"),
                    command=lambda: self._open_folder_of(path)).pack(
             side="left", padx=4)
-        ttk.Button(bar, text="关闭", command=win.destroy).pack(
+        ttk.Button(bar, text=i18n.t("btn.close"), command=win.destroy).pack(
             side="left", padx=4)
         win.geometry("%dx%d" % (photo.width() + 48, photo.height() + 120))
         win.transient(self.master)
@@ -1905,18 +2019,18 @@ class OrganizerApp:
         rec = self._rec_from_iid(sel[0], tree) if sel else None
         encrypted = bool(rec and rec.get("encrypted"))
         if encrypted:
-            self.file_menu.add_command(label="这是什么？如何正确打开",
+            self.file_menu.add_command(label=i18n.t("menu.what_is"),
                                        command=self._explain_encrypted)
         else:
-            self.file_menu.add_command(label="打开 / 预览", command=self._menu_open)
-        self.file_menu.add_command(label="打开所在文件夹", command=self._menu_open_folder)
-        self.file_menu.add_command(label="复制文件路径", command=self._menu_copy_path)
+            self.file_menu.add_command(label=i18n.t("menu.open"), command=self._menu_open)
+        self.file_menu.add_command(label=i18n.t("btn.open_folder"), command=self._menu_open_folder)
+        self.file_menu.add_command(label=i18n.t("menu.copy_path"), command=self._menu_copy_path)
         self.file_menu.add_separator()
         if tree is self.tree_outputs:
-            self.file_menu.add_command(label="删除此归类副本",
+            self.file_menu.add_command(label=i18n.t("menu.del_copy"),
                                        command=self._menu_delete_one)
         else:
-            self.file_menu.add_command(label="删除此原始文件（回收站）",
+            self.file_menu.add_command(label=i18n.t("menu.del_original"),
                                        command=self._menu_delete_original_one)
 
     def _menu_open(self):
@@ -1946,7 +2060,7 @@ class OrganizerApp:
         try:
             open_in_system(d)
         except Exception as e:
-            self.log("[WARN] 无法打开文件夹: " + str(e))
+            self.log(i18n.t("log.open_folder_fail") + str(e))
 
     def _menu_copy_path(self):
         tree = self._current_tree()
@@ -1960,53 +2074,53 @@ class OrganizerApp:
         try:
             self.master.clipboard_clear()
             self.master.clipboard_append(path)
-            self.status.set("已复制文件路径到剪贴板")
+            self.status.set(i18n.t("status.path_copied"))
         except Exception as e:
-            self.log("[WARN] 复制路径失败: " + str(e))
+            self.log(i18n.t("log.copy_path_fail") + str(e))
 
     # ---------- 删除已归类副本（仅输出目录） ----------
     def _menu_delete_one(self):
         tree = self._current_tree()
         sel = tree.selection()
         if not sel:
-            messagebox.showinfo("提示", "请先选择要删除的归类副本。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.select_copy"))
             return
         rec = self._rec_from_iid(sel[0], tree)
         if not rec:
             return
         dst = rec["dst"]
         if not os.path.exists(dst):
-            messagebox.showinfo("提示", "该归类副本已不存在。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.copy_gone"))
             self._refresh_output_list()
             return
         ans = messagebox.askyesno(
-            "删除归类副本",
-            "将删除输出目录中的副本（不影响微信源文件）:\n%s\n\n是否继续？" % dst)
+            i18n.t("del_copy.title"),
+            i18n.t("del_copy.confirm") % dst)
         if not ans:
             return
         try:
             os.remove(dst)
-            self.log("[DEL] 已删除归类副本: " + dst)
-            self.status.set("已删除一个归类副本")
+            self.log(i18n.t("log.del_copy") + dst)
+            self.status.set(i18n.t("status.del_copy"))
             self._refresh_output_list()
         except OSError as e:
-            self.log("[WARN] 删除失败: " + str(e))
+            self.log(i18n.t("log.del_fail") + str(e))
 
     def clear_output(self):
         dest = self.dest_dir.get().strip()
         if not dest or not os.path.isdir(dest):
-            messagebox.showinfo("提示", "输出文件夹不存在或尚未整理。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.dest_missing"))
             return
         files = []
         for dp, _, fnames in os.walk(dest):
             for fn in fnames:
                 files.append(os.path.join(dp, fn))
         if not files:
-            messagebox.showinfo("提示", "输出文件夹为空，无需清理。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.dest_empty"))
             return
         ans = messagebox.askyesno(
-            "确认清空整理结果",
-            "将删除以下文件夹内的全部 %d 个文件（仅输出目录，不影响微信源文件）:\n%s\n\n此操作不可恢复！是否继续？"
+            i18n.t("clear.title"),
+            i18n.t("clear.confirm")
             % (len(files), dest))
         if not ans:
             return
@@ -2016,23 +2130,23 @@ class OrganizerApp:
                 os.remove(f)
                 removed += 1
             except OSError as e:
-                self.log("[WARN] 删除失败: " + str(e))
+                self.log(i18n.t("log.del_fail") + str(e))
         self.copy_map = {k: v for k, v in self.copy_map.items() if os.path.exists(v)}
         self._refresh_output_list()
-        self.log("[DEL] 已清空整理结果，删除 %d 个文件: %s" % (removed, dest))
-        self.status.set("已清空整理结果（%d 个文件）" % removed)
-        messagebox.showinfo("完成", "已删除 %d 个归类副本文件。" % removed)
+        self.log(i18n.t("log.cleared") % (removed, dest))
+        self.status.set(i18n.t("status.cleared") % removed)
+        messagebox.showinfo(i18n.t("done.title"), i18n.t("msg.cleared") % removed)
 
     # ---------- 重复文件查找 ----------
     def find_duplicates(self):
         root = self.source_dir.get().strip()
         if not root or not os.path.isdir(root):
-            messagebox.showerror("错误", "请先选择微信文件夹。")
+            messagebox.showerror(i18n.t("err.title"), i18n.t("msg.select_source"))
             return
         self.dup_btn.configure(state="disabled")
         self.progress.start()
-        self.status.set("正在查找重复文件...")
-        self.log("[INFO] 开始查找重复文件（扫描整个文件夹，文件多时可能稍慢）...")
+        self.status.set(i18n.t("status.find_dup"))
+        self.log(i18n.t("log.dup_start"))
         threading.Thread(target=self._do_find_duplicates, args=(root,),
                          daemon=True).start()
 
@@ -2061,19 +2175,19 @@ class OrganizerApp:
         self.progress.stop()
         self.dup_btn.configure(state="normal")
         if not dups:
-            self.status.set("未发现重复文件")
-            self.log("[OK] 重复查找完成：扫描 %d 个文件，未发现重复。" % total)
-            messagebox.showinfo("查找重复文件",
-                                "扫描 %d 个文件，未发现重复。" % total)
+            self.status.set(i18n.t("status.no_dup"))
+            self.log(i18n.t("log.dup_none") % total)
+            messagebox.showinfo(i18n.t("dup.title"),
+                                i18n.t("dup.none_msg") % total)
             return
         n_dup_files = sum(len(v) for v in dups.values())
         reclaim = sum(v[0]["size"] * (len(v) - 1) for v in dups.values())
-        self.status.set("发现 %d 组重复文件" % len(dups))
-        self.log("[OK] 重复查找完成：%d 组重复（%d 个文件），最多可释放约 %s"
+        self.status.set(i18n.t("status.dup_found") % len(dups))
+        self.log(i18n.t("log.dup_done")
                  % (len(dups), n_dup_files, human(reclaim)))
 
         win = tk.Toplevel(self.master)
-        win.title("重复文件查找结果")
+        win.title(i18n.t("dup.win_title"))
         win.geometry("880x640")
         win.minsize(720, 480)
         win.transient(self.master)
@@ -2081,15 +2195,15 @@ class OrganizerApp:
         top = tk.Frame(win, bg="#1a73e8")
         top.pack(fill="x")
         tk.Label(top,
-                 text="发现 %d 组重复文件，勾选后可释放约 %s"
+                 text=i18n.t("dup.head")
                  % (len(dups), human(reclaim)),
                  bg="#1a73e8", fg="white",
-                 font=("Microsoft YaHei UI", 13, "bold"),
+                 font=i18n.ui_font(13, "bold"),
                  anchor="w", padx=16).pack(anchor="w", pady=(12, 2))
         tk.Label(top,
-                 text="每组默认保留一个（标 ● 保留），其余默认勾选删除；删除是移入回收站，可恢复。",
+                 text=i18n.t("dup.sub"),
                  bg="#1a73e8", fg="#e8f0fe",
-                 font=("Microsoft YaHei UI", 9),
+                 font=i18n.ui_font(9),
                  anchor="w", padx=16).pack(anchor="w", pady=(0, 12))
 
         canvas = tk.Canvas(win, highlightthickness=0)
@@ -2114,7 +2228,7 @@ class OrganizerApp:
             items.sort(key=lambda x: -x["mtime"])  # 最新在前，保留第一个
             grp = ttk.LabelFrame(
                 body,
-                text="重复组 %d：每个 %s，共 %d 个"
+                text=i18n.t("dup.group")
                 % (gi + 1, human(items[0]["size"]), len(items)))
             grp.pack(fill="x", padx=8, pady=6)
             for i, it in enumerate(items):
@@ -2123,25 +2237,25 @@ class OrganizerApp:
                 row = ttk.Frame(grp)
                 row.pack(fill="x", padx=10, pady=4)
                 if i == 0:
-                    ttk.Label(row, text="● 保留", foreground="#1a7f37",
-                              font=("Microsoft YaHei UI", 9, "bold")).pack(
+                    ttk.Label(row, text=i18n.t("dup.keep"), foreground="#1a7f37",
+                              font=i18n.ui_font(9, "bold")).pack(
                         anchor="w")
                 else:
-                    ttk.Checkbutton(row, text="删除", variable=v).pack(
+                    ttk.Checkbutton(row, text=i18n.t("dup.del"), variable=v).pack(
                         anchor="w")
                 ttk.Label(row, text=os.path.basename(it["path"]),
-                          font=("Microsoft YaHei UI", 9, "bold")).pack(anchor="w")
+                          font=i18n.ui_font(9, "bold")).pack(anchor="w")
                 ttk.Label(row, text=it["path"], foreground="#999999",
-                          font=("Microsoft YaHei UI", 8)).pack(anchor="w")
+                          font=i18n.ui_font(8)).pack(anchor="w")
 
         def do_delete():
             targets = [p for p, v in vars_map.items() if v.get()]
             if not targets:
-                messagebox.showinfo("提示", "没有勾选要删除的文件。")
+                messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.no_dup_selected"))
                 return
             ans = messagebox.askyesno(
-                "确认删除（回收站）",
-                "将把 %d 个重复文件移入回收站（可恢复）。\n是否继续？"
+                i18n.t("dup.confirm_title"),
+                i18n.t("dup.confirm")
                 % len(targets))
             if not ans:
                 return
@@ -2150,22 +2264,22 @@ class OrganizerApp:
             ok, failures = send_to_recycle_bin(targets)
             released = sum(sz for p, sz in sizes.items()
                            if not os.path.exists(p))
-            self.log("[OK] 重复清理：%d / %d 个移入回收站，释放空间 %s"
+            self.log(i18n.t("log.dup_cleaned")
                      % (ok, len(targets), human(released)))
             for p, reason in failures:
-                self.log("[WARN] 删除重复文件失败: " + p + " (" + reason + ")")
-            self.status.set("已清理 %d 个重复文件，释放 %s"
+                self.log(i18n.t("log.dup_del_fail") + p + " (" + reason + ")")
+            self.status.set(i18n.t("status.dup_cleaned")
                             % (ok, human(released)))
             win.destroy()
             if failures:
                 messagebox.showwarning(
-                    "部分完成",
-                    "已清理 %d 个重复文件，释放 %s，%d 个失败（详见日志）。"
+                    i18n.t("partial.title"),
+                    i18n.t("dup.partial")
                     % (ok, human(released), len(failures)))
             else:
                 messagebox.showinfo(
-                    "完成",
-                    "已清理 %d 个重复文件，释放空间 %s。" % (ok, human(released)))
+                    i18n.t("done.title"),
+                    i18n.t("dup.done") % (ok, human(released)))
             # 重新扫描，刷新文件清单
             if self.source_dir.get().strip() and \
                     os.path.isdir(self.source_dir.get().strip()):
@@ -2173,9 +2287,9 @@ class OrganizerApp:
 
         bar = ttk.Frame(win)
         bar.pack(fill="x", padx=12, pady=10)
-        ttk.Button(bar, text="删除勾选的重复文件（回收站）",
+        ttk.Button(bar, text=i18n.t("dup.btn"),
                    command=do_delete).pack(side="left", padx=4)
-        ttk.Button(bar, text="关闭", command=win.destroy).pack(side="right", padx=4)
+        ttk.Button(bar, text=i18n.t("btn.close"), command=win.destroy).pack(side="right", padx=4)
 
     # ---------- 删除原始（源）文件：仅清理已成功复制过的，移入回收站 ----------
     def _verified_original_pairs(self):
@@ -2196,58 +2310,50 @@ class OrganizerApp:
             return
         src = rec["path"]
         if not os.path.exists(src):
-            messagebox.showinfo("提示", "原始文件已不存在：\n" + src)
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.orig_gone") + src)
             self._refresh_original_list()
             return
         dst = self.copy_map.get(src)
         has_copy = dst and os.path.exists(dst)
         if has_copy:
-            msg = ("将把微信【原始文件】移入回收站（可在回收站恢复），输出目录中的副本会保留：\n%s\n\n"
-                   "大小：%s\n\n是否继续？") % (src, human(os.path.getsize(src)))
+            msg = (i18n.t("del_orig.has_copy")) % (src, human(os.path.getsize(src)))
         else:
-            msg = ("【注意】该文件尚未整理（没有输出目录副本）。\n"
-                   "仍要把微信【原始文件】移入回收站（可在回收站恢复）：\n%s\n\n"
-                   "大小：%s\n\n是否继续？") % (src, human(os.path.getsize(src)))
-        ans = messagebox.askyesno("删除原始文件（回收站）", msg)
+            msg = (i18n.t("del_orig.no_copy")) % (src, human(os.path.getsize(src)))
+        ans = messagebox.askyesno(i18n.t("del_orig.title"), msg)
         if not ans:
             return
         ok, failures = send_to_recycle_bin([src])
         if ok:
-            self.log("[DEL-ORIG] 已移入回收站: " + src)
-            self.status.set("已清理 1 个原始文件（回收站）")
+            self.log(i18n.t("log.del_orig") + src)
+            self.status.set(i18n.t("status.del_orig_one"))
             self._refresh_original_list()
         else:
             for p, r in failures:
-                self.log("[WARN] 删除原始文件失败: " + p + " (" + r + ")")
+                self.log(i18n.t("log.del_orig_fail") + p + " (" + r + ")")
 
     def delete_originals(self):
         files = [r["path"] for r in self.file_list if os.path.exists(r["path"])]
         if not files:
-            messagebox.showinfo("提示", "当前没有可清理的原始文件。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.no_orig"))
             return
         pairs = self._verified_original_pairs()
         copied_count = len(pairs)
         total = sum(os.path.getsize(p) for p in files)
         if copied_count:
-            msg = ("即将把 %d 个微信【原始文件】移入回收站（可在回收站里恢复），\n"
-                   "其中 %d 个已有归类副本（输出目录副本会保留），\n"
-                   "%d 个尚未整理。\n\n"
-                   "文件总大小：%s\n\n是否继续？"
+            msg = (i18n.t("clean_orig.with_copy")
                    % (len(files), copied_count, len(files) - copied_count, human(total)))
         else:
-            msg = ("即将把 %d 个微信【原始文件】移入回收站（可在回收站里恢复）。\n"
-                   "这些文件都尚未整理（没有输出目录副本）。\n\n"
-                   "文件总大小：%s\n\n是否继续？"
+            msg = (i18n.t("clean_orig.no_copy")
                    % (len(files), human(total)))
-        ans = messagebox.askyesno("清理原始文件（回收站）", msg)
+        ans = messagebox.askyesno(i18n.t("clean_orig.title"), msg)
         if not ans:
             return
         self.scan_btn.configure(state="disabled")
         self.organize_btn.configure(state="disabled")
         self.del_orig_btn.configure(state="disabled")
         self.progress.start()
-        self.status.set("正在清理原始文件（回收站）...")
-        self.log("开始清理原始文件（移入回收站），共 %d 个，%s"
+        self.status.set(i18n.t("status.cleaning"))
+        self.log(i18n.t("log.clean_start")
                  % (len(files), human(total)))
         threading.Thread(target=self._do_delete_originals, args=(files,),
                          daemon=True).start()
@@ -2268,20 +2374,20 @@ class OrganizerApp:
             self.del_orig_btn.configure(state="normal")
         else:
             self.del_orig_btn.configure(state="disabled")
-        self.status.set("原始文件清理完成，释放 %s" % human(released))
-        self.log("[OK] 已将 %d / %d 个原始文件移入回收站，释放空间 %s"
+        self.status.set(i18n.t("status.clean_done") % human(released))
+        self.log(i18n.t("log.clean_done")
                  % (ok, total, human(released)))
         for p, r in failures:
-            self.log("[WARN] 删除原始文件失败: " + p + " (" + r + ")")
+            self.log(i18n.t("log.del_orig_fail") + p + " (" + r + ")")
         if failures:
             messagebox.showwarning(
-                "部分完成",
-                "已将 %d / %d 个原始文件移入回收站，释放空间 %s，%d 个失败（详见日志）。"
+                i18n.t("partial.title"),
+                i18n.t("clean.partial")
                 % (ok, total, human(released), len(failures)))
         else:
             messagebox.showinfo(
-                "完成",
-                "已将 %d 个微信原始文件移入回收站（可在回收站恢复），\n释放空间 %s，输出目录的副本已保留。"
+                i18n.t("done.title"),
+                i18n.t("clean.done")
                 % (ok, human(released)))
 
     # ---------- 界面联动 ----------
@@ -2294,13 +2400,13 @@ class OrganizerApp:
             self.scan()
 
     def _on_size_filter_change(self, *a):
-        if self.size_filter.get() == "自定义(MB)":
+        if self._size_key() == "custom":
             self.min_mb_entry.configure(state="normal")
         else:
             self.min_mb_entry.configure(state="disabled")
 
     def _on_time_range_change(self, *a):
-        if self.time_range.get() == "自定义":
+        if self._time_key() == "custom":
             self.date_from_entry.configure(state="normal")
             self.date_to_entry.configure(state="normal")
         else:
@@ -2309,18 +2415,18 @@ class OrganizerApp:
 
     def _apply_time_filter(self, files):
         """按选择的修改时间范围过滤文件，返回过滤后的列表。"""
-        rng = self.time_range.get()
+        rng = self._time_key()
         now = time.time()
         lo = hi = None
-        if rng == "最近7天":
+        if rng == "d7":
             lo = now - 7 * 86400
-        elif rng == "最近30天":
+        elif rng == "d30":
             lo = now - 30 * 86400
-        elif rng == "最近90天":
+        elif rng == "d90":
             lo = now - 90 * 86400
-        elif rng == "今年":
+        elif rng == "year":
             lo = datetime(datetime.now().year, 1, 1).timestamp()
-        elif rng == "自定义":
+        elif rng == "custom":
             fs = self.date_from.get().strip()
             ts = self.date_to.get().strip()
             try:
@@ -2329,7 +2435,7 @@ class OrganizerApp:
                 if ts:
                     hi = datetime.strptime(ts, "%Y-%m-%d").timestamp() + 86400
             except ValueError:
-                self.log("[WARN] 自定义日期格式应为 YYYY-MM-DD，已忽略时间筛选。")
+                self.log(i18n.t("filter.time_bad"))
                 return files
         if lo is None and hi is None:
             return files
@@ -2347,28 +2453,28 @@ class OrganizerApp:
                 continue
             out.append(p)
         if skipped:
-            self.log("[FILTER] 时间范围「%s」已过滤 %d 个文件，剩余 %d 个"
-                     % (rng, skipped, len(out)))
+            self.log(i18n.t("filter.time_applied")
+                     % (i18n.time_label(rng), skipped, len(out)))
         return out
 
     def _apply_size_filter(self, files):
         """按选择的文件大小下限过滤，返回过滤后的列表。"""
-        rng = self.size_filter.get()
+        rng = self._size_key()
         thr = None
-        if rng == "≥1MB":
+        if rng == "mb1":
             thr = 1 * MB
-        elif rng == "≥10MB":
+        elif rng == "mb10":
             thr = 10 * MB
-        elif rng == "≥100MB":
+        elif rng == "mb100":
             thr = 100 * MB
-        elif rng == "自定义(MB)":
+        elif rng == "custom":
             s = self.min_mb.get().strip()
             if not s:
                 return files
             try:
                 thr = float(s) * MB
             except ValueError:
-                self.log("[WARN] 自定义最小大小应为数字(MB)，已忽略大小筛选。")
+                self.log(i18n.t("filter.size_bad"))
                 return files
         if thr is None:
             return files
@@ -2383,56 +2489,51 @@ class OrganizerApp:
                 continue
             out.append(p)
         if skipped:
-            self.log("[FILTER] 大小筛选「≥%s」已过滤 %d 个文件，剩余 %d 个"
+            self.log(i18n.t("filter.size_applied")
                      % (human(thr), skipped, len(out)))
         return out
 
     def _update_scheme_preview(self):
         """根据当前选择的整理方式，显示一个普通用户能看懂的示例路径。"""
-        label = self.scheme.get()
-        key = SCHEME_LABELS.get(label, "type")
-        sample = preset_rel(key, "文档", "2026-03", "文件名.pdf")
-        if key == "type":
-            hint = "所有文件会按类型分文件夹，如"
-        elif key == "month":
-            hint = "所有文件会按月份分文件夹，如"
-        elif key == "year":
-            hint = "所有文件会按年份分文件夹，如"
-        elif key == "type-month":
-            hint = "先按类型、再按月份分文件夹，如"
-        elif key == "type-year":
-            hint = "先按类型、再按年份分文件夹，如"
-        elif key == "year-month":
-            hint = "先按年份、再按月份分文件夹，如"
-        elif key == "type-year-month":
-            hint = "先按类型、再按年份、最后按月份分文件夹，如"
-        else:
-            hint = "文件会被整理到"
+        key = self._scheme_key()
+        sample = preset_rel(key, "documents", "2026-03",
+                            i18n.t("scheme.sample_name"))
+        hint = i18n.t("scheme.hint." + key)
+        sep = "：" if i18n.get_lang() == "zh" else ": "
         self.scheme_preview.configure(
-            text="%s：%s" % (hint, sample.replace("\\", "/")))
+            text="%s%s%s" % (hint, sep, sample.replace("\\", "/")))
 
     # ---------- 设置记忆 + 打开输出文件夹 ----------
     def _load_config(self):
-        """从配置文件恢复上次使用的设置（不保存源目录）。"""
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-        except (OSError, ValueError):
-            return
+        """从配置文件恢复上次使用的设置（不保存源目录）。
+
+        v1.17.0 起配置里保存的是 ASCII key；旧版本保存过的中文值会自动迁移，
+        用户升级后无需重新设置。
+        """
+        cfg = self._cfg
         if not isinstance(cfg, dict):
             return
-        if cfg.get("scheme") in SCHEME_LABELS:
-            self.scheme.set(cfg["scheme"])
         if cfg.get("dedupe") in (True, False):
             self.dedupe.set(cfg["dedupe"])
         if cfg.get("deep_scan") in (True, False):
             self.deep_scan.set(cfg["deep_scan"])
         if cfg.get("merge_accounts") in (True, False):
             self.merge_accounts.set(cfg["merge_accounts"])
-        if cfg.get("time_range") in TIME_RANGES:
-            self.time_range.set(cfg["time_range"])
-        if cfg.get("size_filter") in SIZE_FILTERS:
-            self.size_filter.set(cfg["size_filter"])
+        scheme = cfg.get("scheme")
+        if scheme in SCHEME_KEYS:
+            self.scheme.set(i18n.scheme_label(scheme))
+        elif scheme in i18n.SCHEME_MIGRATION:
+            self.scheme.set(i18n.scheme_label(i18n.SCHEME_MIGRATION[scheme]))
+        time_rng = cfg.get("time_range")
+        if time_rng in TIME_RANGE_KEYS:
+            self.time_range.set(i18n.time_label(time_rng))
+        elif time_rng in i18n.TIME_MIGRATION:
+            self.time_range.set(i18n.time_label(i18n.TIME_MIGRATION[time_rng]))
+        size_f = cfg.get("size_filter")
+        if size_f in SIZE_FILTER_KEYS:
+            self.size_filter.set(i18n.size_label(size_f))
+        elif size_f in i18n.SIZE_MIGRATION:
+            self.size_filter.set(i18n.size_label(i18n.SIZE_MIGRATION[size_f]))
         if isinstance(cfg.get("min_mb"), str):
             self.min_mb.set(cfg["min_mb"])
         if isinstance(cfg.get("dest_dir"), str) and cfg["dest_dir"]:
@@ -2440,22 +2541,26 @@ class OrganizerApp:
         cats = cfg.get("categories")
         if isinstance(cats, dict):
             for c, v in cats.items():
-                if c in self.cat_enabled and v in (True, False):
-                    self.cat_enabled[c].set(v)
+                key = c if c in self.cat_enabled else \
+                    i18n.CATEGORY_MIGRATION.get(c)
+                if key in self.cat_enabled and v in (True, False):
+                    self.cat_enabled[key].set(v)
 
     def _save_config(self):
-        """保存当前设置到配置文件。"""
+        """保存当前设置到配置文件（一律保存 ASCII key 与语言代码）。"""
         cfg = {
-            "scheme": self.scheme.get(),
+            "lang": i18n.get_lang(),
+            "scheme": self._scheme_key(),
             "dedupe": self.dedupe.get(),
             "deep_scan": self.deep_scan.get(),
             "merge_accounts": self.merge_accounts.get(),
-            "time_range": self.time_range.get(),
-            "size_filter": self.size_filter.get(),
+            "time_range": self._time_key(),
+            "size_filter": self._size_key(),
             "min_mb": self.min_mb.get(),
             "dest_dir": self.dest_dir.get(),
             "categories": {c: v.get() for c, v in self.cat_enabled.items()},
         }
+        self._cfg = cfg
         try:
             d = os.path.dirname(CONFIG_PATH)
             if d:
@@ -2474,12 +2579,12 @@ class OrganizerApp:
         """手动打开输出文件夹。"""
         d = self.dest_dir.get().strip()
         if not d or not os.path.isdir(d):
-            messagebox.showinfo("提示", "输出文件夹尚不存在，请先「开始整理」。")
+            messagebox.showinfo(i18n.t("warn.title"), i18n.t("msg.dest_not_ready"))
             return
         try:
             open_in_system(d)
         except Exception as e:
-            self.log("[WARN] 无法打开输出文件夹: " + str(e))
+            self.log(i18n.t("log.open_dest_fail") + str(e))
 
     # ---------- 更新检查 ----------
     @staticmethod
@@ -2511,7 +2616,7 @@ class OrganizerApp:
                 if verbose:
                     self.master.after(
                         0, lambda: messagebox.showinfo(
-                            "已是最新", "当前已是最新版本 %s。" % APP_VERSION))
+                            i18n.t("update.latest_title"), i18n.t("update.latest_msg") % APP_VERSION))
                 return
             dl = ""
             for a in data.get("assets", []):
@@ -2520,17 +2625,17 @@ class OrganizerApp:
                     break
             self.master.after(
                 0, lambda: self.status.set(
-                    "发现新版本 %s，点「检查更新」查看下载链接" % tag))
+                    i18n.t("status.update_found") % tag))
             if verbose:
-                msg = ("发现新版本 %s（当前 %s）。\n\n下载地址：\n%s"
+                msg = (i18n.t("update.found_msg")
                        % (tag, APP_VERSION, dl or html))
                 self.master.after(
-                    0, lambda: messagebox.showinfo("有新版本可用", msg))
+                    0, lambda: messagebox.showinfo(i18n.t("update.found_title"), msg))
         except Exception as e:
             if verbose:
                 self.master.after(
                     0, lambda: messagebox.showwarning(
-                        "检查更新失败", "无法连接更新服务器：%s" % e))
+                        i18n.t("update.fail_title"), i18n.t("update.fail_msg") % e))
 
 
 def main():

@@ -7,6 +7,25 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.17.0] - 2026-09-08
+
+### 新增
+- **多语言（简体中文 / English）**：界面、日志、弹窗、输出目录名（如 `Documents/`、`Pictures/`）与整理清单 CSV 文件名（`整理清单.csv` / `organize-manifest.csv`）全部走语言包。顶部蓝色横幅新增「Language」下拉，**切换后立即重建界面（无需重启）**；首次启动按系统语言自动选择（`locale.getpreferredencoding`），之后记住用户选择并写入 `~/.wechat_file_organizer_config.json`。
+- **命令行语言覆盖（无头脚本对齐）**：对应的 `wechat-file-organizer` skill 脚本新增 `--lang zh|en` 参数与环境变量 `WECHAT_ORG_LANG`，与 GUI 自动选语言规则相同（CLI > 环境变量 > 系统 locale > 默认中文）。
+- **三语回收站名称**：Windows「回收站」/ macOS「废纸篓」/ Linux「Trash」全部走 `i18n.t("trash.<plat>")`。
+- **输出目录名按语言生成**：英文模式下桌面默认目录由「微信文件整理」改为 `Documents/WeChat Files`；整理清单 CSV 文件名同步本地化。
+
+### 变更（内部）
+- **内部标识 ASCII 化**：类别（`documents`/`images`/`archives`/`videos`/`audio`/`others`/`encrypted`）、整理方式（`type`/`month`/`year`/`type-month`/`type-year`/`year-month`/`type-year-month`）、时间范围（`all`/`d7`/`d30`/`d90`/`year`/`custom`）、大小筛选（`all`/`gt1mb`/`gt10mb`/`gt100mb`/`custom-mb`）全部改为内部 key，配置文件中的旧中文值自动迁移（一次性读取时翻译回 key，迁移后写回磁盘）。
+- **字体分派**：中文环境下继续用 `Microsoft YaHei UI` / `Microsoft YaHei`，英文环境自动切换为 `Segoe UI` / `Arial`，长串中文字段截断逻辑不变。
+- 现有 `~/.wechat_file_organizer_config.json` 配置无需手动改——`categories` 字段在迁移时把旧中文键映射回内部 key，再写回；找不到对应键的旧值会被当作未知项保留并忽略。
+
+### 技术
+- 新增 `i18n.py`（同级模块，零依赖纯标准库；PyInstaller 自动打包，spec 无需改动）。
+- `i18n.t(key, *args)` 接受可选格式化参数；`i18n.set_lang("zh"/"en")` 切换、`i18n.get_lang()` 查询；`i18n.cat_name(key)`、`i18n.scheme_labels()`、`i18n.time_ranges()`、`i18n.size_filters()`、`i18n.ui_font(size, *style)`、`i18n.list_sep()`、`i18n.join_list()`、`i18n.trash_label()` 暴露 GUI 与 CLI 需要的语义化接口。
+- GUI 主循环：`__init__` 检测系统语言 → 加载设置（含迁移）→ 构建界面；语言下拉 `_on_lang_change` 用 `_rebuild_ui()` 即时销毁/重建（不动配置键值、不动源目录），切换耗时 < 100 ms。
+- 冒烟测试 `_smoke.py`（UI 启动 + 英文干跑 + 模拟扫描）+ `_smoke2.py`（真实归类至 mock 微信根，验证英文输出目录 `Documents/...` 与 CSV 文件名）；`py_compile` + 中文/英文 `--help` + `--lang en/zh` 全绿。
+
 ## [1.16.0] - 2026-09-03
 
 ### 新增

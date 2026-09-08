@@ -160,8 +160,8 @@ pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
 发布新版本只需打 tag 推上去：
 
 ```bash
-git tag v1.16.0
-git push origin v1.16.0
+git tag v1.17.0
+git push origin v1.17.0
 ```
 
 也可在 Actions 标签手动 `Run workflow` 并填写版本号。若仓库里还没配置 SignPath 的四个密钥/变量，工作流会自动跳过签名、照常发布**未签名**的 exe，不会中断发布流程（详见 `docs/windows-code-signing.md`）。
@@ -170,6 +170,7 @@ git push origin v1.16.0
 
 ## 更新历史
 
+- **v1.17.0** — **多语言（简体中文 / English）**：界面、日志、弹窗、输出目录名（如 `Documents/`、`Pictures/`）与整理清单 CSV 文件名全部走语言包。顶部蓝色横幅新增语言下拉，**切换后立即重建界面（无需重启）**；首次启动按系统语言自动选择，之后记住用户选择（写入 `~/.wechat_file_organizer_config.json`）。**内部标识 ASCII 化**——类别（documents/images/archives/videos/audio/others/encrypted）、整理方式（type/month/year/type-month/type-year/year-month/type-year-month）、时间范围、大小筛选统一用内部 key，配置文件中的旧中文值自动迁移；同步更新字体（中文 YaHei / 英文 Segoe UI）与三种回收站名称（回收站/Trash）。
 - **v1.16.0** — **新增 macOS 支持**：自动探测新版 Mac 微信沙盒目录（`~/Library/Containers/com.tencent.xinWeChat/...`），按 `MessageTemp/<会话>/File|Image|Video|Audio` 结构收集接收文件，多版本/多账号合并扫描同样生效；发版新增**未签名的 .pkg 安装包与 .zip**（Apple Silicon arm64，CI 自动构建）。**安全加固**：非 Windows 平台删除原文件不再静默降级为永久删除——macOS 走 Finder 移入废纸篓（可恢复），Linux 明确跳过；Windows 侧删除失败只报错、绝不误删。
 - **v1.15.0** — 新增「**多微信账号合并扫描**」：自动探测电脑上所有微信文件根目录（新版 `xwechat_files` 与旧版 `WeChat Files` 可并存），一次性合并扫描并在顶部显示账号数量、文件清单多出「微信账号」列（单账号时自动隐藏），整理清单.csv 也记录来源账号。新增「**图片内嵌缩略图预览**」：单击图片即在文件清单下方显示缩略图（含原始尺寸/大小/修改时间，支持 jpg/png/gif/bmp/webp，带缓存），双击弹出适配屏幕的大图窗口，可一键用系统程序打开或打开所在文件夹。
 - **CI 自动构建+签名** — 新增 GitHub Actions 工作流 `build-and-sign.yml`：打 tag 即自动用 PyInstaller 构建，并在配置 SignPath 后自动 Authenticode 签名发布；未配置时自动发布未签名版本，发布流程不中断。详见 `docs/windows-code-signing.md`。
