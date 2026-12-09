@@ -91,6 +91,8 @@ STRINGS = {
               "(your originals in WeChat are never modified)",
     },
     "language": {"zh": "语言", "en": "Language"},
+    "view.wizard": {"zh": "整理向导", "en": "Organize wizard"},
+    "view.manager": {"zh": "文档管理", "en": "Document manager"},
     "tk_missing": {
         "zh": "本程序需要 Tkinter 图形库（Python 标准库自带，正常情况下已包含）。",
         "en": "This program requires Tkinter (bundled with the standard Python "

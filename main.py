@@ -32,6 +32,10 @@
            顶部横幅新增语言下拉，切换后立即重建界面（无需重启）；首次启动按系统语言自动选择，
            之后记住用户选择。内部标识（类别 / 整理方式 / 时间 / 大小）全部改为 ASCII key，
            旧版本配置里保存的中文值会自动迁移。
+- v1.18.0：新增「文档管理」页（与整理向导并列）——红白对开侧栏、巨字统计、四色分类方块、
+           已整理/待归类双页签、搜索筛选、列排序、分页（默认 30 条）、跨页多选批量打开/定位/复制/删除、
+           扫描归类与归类目录迁移；操作按钮上移高亮、可点击元素手型光标；管理页支持中英双语，
+           与向导共用语言包与配置。仓库同时附带 web-manager/（零依赖本地 Web 管理器）。
 """
 import os
 import re
@@ -46,10 +50,11 @@ import urllib.request
 from datetime import datetime
 
 import i18n
+import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.18.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
@@ -159,6 +164,17 @@ def open_in_system(path):
         subprocess.Popen(["xdg-open", path])
     else:
         os.startfile(path)
+
+
+def reveal_in_system(path):
+    """在系统文件管理器中定位并选中文件，跨平台分派。"""
+    path = os.path.normpath(path)
+    if PLATFORM == "mac":
+        subprocess.Popen(["open", "-R", path])
+    elif PLATFORM == "linux":
+        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+    else:
+        subprocess.Popen(["explorer", "/select,", path])
 
 
 # ---------- 中文宽度对齐 ----------
@@ -777,8 +793,8 @@ def dest_path(dest_root, rel, used):
 class OrganizerApp:
     def __init__(self, master):
         self.master = master
-        master.geometry("940x780")
-        master.minsize(820, 640)
+        master.geometry("1280x820")
+        master.minsize(1100, 680)
 
         self.records = []
         self.file_list = []          # 原始文件记录（与 tree_files 行一一对应）
@@ -837,7 +853,49 @@ class OrganizerApp:
         if not self.dest_dir.get().strip():
             self.dest_dir.set(default_output_dir())
 
+        # ===== 顶层双视图：整理向导 / 文档管理 =====
+        self.views = ttk.Notebook(master)
+        self.views.pack(fill="both", expand=True)
+        self.wizard = tk.Frame(self.views)       # 原三步向导挂这里
+        self.manager_host = tk.Frame(self.views)  # Web 管理页移植版挂这里
+        self.views.add(self.wizard, text=i18n.t("view.wizard"))
+        self.views.add(self.manager_host, text=i18n.t("view.manager"))
+
         self._build_ui()
+        self._build_manager()
+        # 切回向导页时刷新其目录显示；切回管理页时刷新文件列表
+        self.views.bind("<<NotebookTabChanged>>", self._on_view_changed)
+
+    # ---------- 双视图 ----------
+    def _build_manager(self):
+        """实例化文档管理页（Tkinter 原生重画 Web 管理页）。"""
+        self.manager = manager_ui.ManagerFrame(
+            self.manager_host, lang=i18n.get_lang(),
+            get_dest=lambda: self.dest_dir.get().strip() or default_output_dir(),
+            set_dest=self._manager_set_dest,
+            recycle=lambda paths: send_to_recycle_bin(paths),
+            open_path=open_in_system,
+            reveal_path=reveal_in_system,
+            save_config=self._save_config)
+
+    def _manager_set_dest(self, new_path):
+        """管理页迁移归类目录后，同步主程序设置并持久化。"""
+        self.dest_dir.set(new_path)
+        self._cfg["dest_dir"] = new_path
+
+    def _on_view_changed(self, event=None):
+        """切换页签时刷新目标页数据，保持两页对同一归类目录的视图一致。"""
+        try:
+            cur = self.views.index(self.views.select())
+        except Exception:
+            return
+        if cur == 0:
+            # 回到向导页：目录可能被管理页改过，刷新输出目录与预览
+            self._refresh_will()
+        else:
+            # 回到管理页：刷新已整理列表与路径显示
+            if hasattr(self, "manager"):
+                self.manager.load_a()
 
     # ---------- 折叠区工具 ----------
     def _make_collapsible(self, parent, title, default_open=False):
@@ -900,7 +958,7 @@ class OrganizerApp:
     # ---------- UI 构建 ----------
     def _build_ui(self):
         # 顶部品牌横幅（标题 + 语言切换）
-        header = tk.Frame(self.master, bg="#1a73e8")
+        header = tk.Frame(self.wizard, bg="#1a73e8")
         header.pack(fill="x", side="top")
         head_row = tk.Frame(header, bg="#1a73e8")
         head_row.pack(fill="x")
@@ -924,12 +982,12 @@ class OrganizerApp:
 
         # 状态栏（底部常驻）
         self.status = tk.StringVar(value=i18n.t("status.ready"))
-        ttk.Label(self.master, textvariable=self.status, relief="sunken",
+        ttk.Label(self.wizard, textvariable=self.status, relief="sunken",
                   anchor="w").pack(fill="x", side="bottom")
 
         # 可滚动内容区
-        canvas = tk.Canvas(self.master)
-        scroll = ttk.Scrollbar(self.master, orient="vertical",
+        canvas = tk.Canvas(self.wizard)
+        scroll = ttk.Scrollbar(self.wizard, orient="vertical",
                                command=canvas.yview)
         content = ttk.Frame(canvas)
         content.bind("<Configure>",
@@ -1246,7 +1304,8 @@ class OrganizerApp:
         # 缩略图缓存里的 PhotoImage 绑在旧控件上，必须清空
         self._thumb_cache = {}
         self._thumb_image = None
-        for w in list(self.master.winfo_children()):
+        # 只销毁「整理向导」页里的控件，保留顶层 Notebook 与管理页
+        for w in list(self.wizard.winfo_children()):
             try:
                 w.destroy()
             except tk.TclError:
@@ -1255,6 +1314,12 @@ class OrganizerApp:
         self._rebuilding = True
         self._build_ui()
         self._rebuilding = False
+
+        # 同步页签文字与管理页语言（管理页自带 zh/en 文案，整页重建）
+        self.views.tab(0, text=i18n.t("view.wizard"))
+        self.views.tab(1, text=i18n.t("view.manager"))
+        if hasattr(self, "manager"):
+            self.manager.set_lang(i18n.get_lang())
 
         self.master.title(i18n.t("app_title"))
         self.scheme.set(i18n.scheme_label(scheme_key))
