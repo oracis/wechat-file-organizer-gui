@@ -25,7 +25,7 @@ class TestPageAndLang(HttpCase):
         self.assertEqual(st, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
         html = body.decode("utf-8")
-        for ph in ("__DESTJS__", "__BACKUPROOTJS__", "__I18NJS__", "__LANGJS__", "__DEST__"):
+        for ph in ("__DESTJS__", "__BACKUPROOTJS__", "__I18NJS__", "__LANGJS__", "__DEST__", "__CSRFJS__"):
             self.assertFalse(ph in html, "占位符未替换：" + ph)
         self.assertIn('data-t="g"', html)
         self.assertEqual(html.count('data-t="'), 7)
@@ -433,6 +433,100 @@ class TestStatsApi(HttpCase):
 
         st, data = self.sb.api("/api/rules/list")
         self.assertEqual(data["items"], [])
+
+
+class TestSameOriginGuard(HttpCase):
+    """同源防护：跨站请求、DNS rebinding、无令牌写操作都必须被拒。"""
+
+    def raw(self, method, path, headers, body=b""):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers.items():
+            c.putheader(k, v)
+        c.endheaders(body)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def test_page_carries_csrf_and_frontend_sends_it(self):
+        st, _hd, body = self.sb.http("/")
+        html = body.decode("utf-8")
+        self.assertIn("CSRF=", html)
+        self.assertIn(m.CSRF_TOKEN, html)
+        self.assertIn("'X-CSRF-Token':CSRF", html)
+        # esc 必须转义引号，否则文件名可逃逸 HTML 属性注入事件处理器
+        self.assertIn("&quot;", html)
+        self.assertIn("&#39;", html)
+        self.assertNotIn("d.textContent=s", html)
+
+    def test_post_without_token_rejected(self):
+        st, data = self.sb.api("/api/trash", {"paths": []})
+        self.assertEqual(st, 200)
+        st, body = self.raw("POST", "/api/track", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Content-Type": "application/json",
+            "Content-Length": "2",
+        }, b"{}")
+        self.assertEqual(st, 403)
+        self.assertIn(b"csrf", body)
+
+    def test_post_with_wrong_token_rejected(self):
+        st, body = self.raw("POST", "/api/track", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": "forged-token",
+            "Content-Length": "2",
+        }, b"{}")
+        self.assertEqual(st, 403)
+
+    def test_post_requires_json_content_type(self):
+        st, body = self.raw("POST", "/api/track", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Content-Type": "text/plain",
+            "X-CSRF-Token": m.CSRF_TOKEN,
+            "Content-Length": "2",
+        }, b"{}")
+        self.assertEqual(st, 415)
+
+    def test_cross_origin_rejected_on_get_and_post(self):
+        st, body = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Origin": "https://evil.example.com",
+        })
+        self.assertEqual(st, 403)
+        st, body = self.raw("POST", "/api/track", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Origin": "http://evil.example.com",
+            "Content-Type": "application/json",
+            "X-CSRF-Token": m.CSRF_TOKEN,
+            "Content-Length": "2",
+        }, b"{}")
+        self.assertEqual(st, 403)
+
+    def test_null_origin_rejected(self):
+        st, _b = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Origin": "null",
+        })
+        self.assertEqual(st, 403)
+
+    def test_dns_rebinding_host_rejected(self):
+        st, _b = self.raw("GET", "/api/files", {
+            "Host": "attacker.example.com:%d" % self.sb.port,
+        })
+        self.assertEqual(st, 403)
+
+    def test_same_origin_allowed(self):
+        origin = "http://127.0.0.1:%d" % self.sb.port
+        st, body = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Origin": origin,
+        })
+        self.assertEqual(st, 200)
+        st, data = self.sb.api("/api/trash", {"paths": []})
+        self.assertTrue(data["ok"])
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import threading
 import webbrowser
 import subprocess
 import time
+import secrets
 import mimetypes
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
@@ -36,6 +37,10 @@ import i18n  # 与 GUI 共用同一套语言包（zh / en）
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
 HOST = "127.0.0.1"
 PORT = 8765
+# 仅接受本机回环 Host（防 DNS rebinding）；写操作还需同源 CSRF 令牌。
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+# 每次启动随机生成，注入首页后由前端在请求头回传；测试可用环境变量固定。
+CSRF_TOKEN = os.environ.get("WFOM_CSRF_TOKEN") or secrets.token_urlsafe(24)
 TRASH_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "trash")
 REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "reports")
 # 手动选择性备份（P2）：每个任务一个子目录 + manifest.json，复制副本，不动源文件
@@ -2322,7 +2327,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
 </div>
 <div id="toast"></div>
 <script>
-var I18N=__I18NJS__,LANG=__LANGJS__;
+var I18N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__;
 var AF=[],BF=[],DEST=__DESTJS__,BACKUPROOT=__BACKUPROOTJS__,SEL=new Set(),BSEL=new Set(),SORT={a:{k:'',d:1},b:{k:'',d:1}},PAGE={a:1,b:1},PS=30;
 function T(key,vars){
   var s=(I18N[LANG]&&I18N[LANG][key])||(I18N.zh&&I18N.zh[key])||key;
@@ -2488,9 +2493,9 @@ function setupSort(){
 }
 function toast(s){var t=document.getElementById('toast');t.textContent=s;t.className='show';clearTimeout(t._t);t._t=setTimeout(function(){t.className=''},2200)}
 function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
-function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
-function api(u,cb){fetch(u).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
-function post(u,data,cb){fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
+function api(u,cb){fetch(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
+function post(u,data,cb){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
 function track(ev,props){var d=props||{};d.event=ev;post('/api/track',d,function(){})}
 function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)+' '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function afRows(){var q=document.getElementById('qa').value.trim().toLowerCase(),f=document.getElementById('fa').value;return AF.filter(function(x){return (!q||x.rel.toLowerCase().indexOf(q)>=0)&&(!f||x.cat===f)})}
@@ -3601,6 +3606,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_plain(self, status, text):
+        data = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def guard(self, need_token=False):
+        """同源防护：拒绝跨站请求、DNS rebinding（Host 非回环）与无令牌写操作。"""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):
+            host = host.split("]")[0] + "]"
+        elif host.count(":") == 1:
+            host = host.rsplit(":", 1)[0]
+        if host not in LOCAL_HOSTS:
+            self.send_plain(403, "forbidden host")
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            o = urlparse(origin)
+            port = self.server.server_address[1] if self.server else PORT
+            try:
+                ok_origin = (o.scheme == "http"
+                             and (o.hostname or "") in ("127.0.0.1", "localhost", "::1")
+                             and o.port in (None, port))
+            except ValueError:
+                ok_origin = False
+            if not ok_origin:
+                self.send_plain(403, "forbidden origin")
+                return False
+        if need_token:
+            if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+                self.send_plain(415, "json body required")
+                return False
+            if self.headers.get("X-CSRF-Token") != CSRF_TOKEN:
+                self.send_plain(403, "forbidden csrf token")
+                return False
+        return True
+
     def body(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -3609,10 +3654,13 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self.guard():
+            return
         path = urlparse(self.path).path
         if path == "/" or path == "/index.html":
             html = HTML.replace("__DESTJS__", json.dumps(dest_dir(), ensure_ascii=False))
             html = html.replace("__BACKUPROOTJS__", json.dumps(BACKUP_DIR, ensure_ascii=False))
+            html = html.replace("__CSRFJS__", json.dumps(CSRF_TOKEN))
             html = html.replace("__DEST__", dest_dir().replace("&", "&amp;").replace("<", "&lt;"))
             html = html.replace("__I18NJS__", _i18n_script())
             html = html.replace("__LANGJS__", json.dumps(i18n.get_lang()))
@@ -3724,6 +3772,8 @@ class Handler(BaseHTTPRequestHandler):
             f.close()
 
     def do_POST(self):
+        if not self.guard(need_token=True):
+            return
         path = urlparse(self.path).path
         data = self.body()
         if path == "/api/lang":

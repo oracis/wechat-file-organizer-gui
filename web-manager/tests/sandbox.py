@@ -219,6 +219,7 @@ class Sandbox:
                                      method=method or ("POST" if body is not None else "GET"))
         if body is not None:
             req.add_header("Content-Type", "application/json")
+            req.add_header("X-CSRF-Token", m.CSRF_TOKEN)
         for k, v in (headers or {}).items():
             req.add_header(k, v)
         try:
