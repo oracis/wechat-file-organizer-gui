@@ -1,0 +1,439 @@
+# -*- coding: utf-8 -*-
+"""接口集成测试：在真实 HTTP 服务上覆盖全部 GET / POST 端点（含安全边界）。"""
+import os
+import sys
+import json
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from sandbox import Sandbox  # noqa: E402
+import wechat_manager as m  # noqa: E402
+
+
+class HttpCase(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox().__enter__()
+        self.sb.start_server()
+
+    def tearDown(self):
+        self.sb.__exit__(None, None, None)
+
+
+class TestPageAndLang(HttpCase):
+    def test_page_renders_with_injections(self):
+        st, headers, body = self.sb.http("/")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        html = body.decode("utf-8")
+        for ph in ("__DESTJS__", "__BACKUPROOTJS__", "__I18NJS__", "__LANGJS__", "__DEST__"):
+            self.assertFalse(ph in html, "占位符未替换：" + ph)
+        self.assertIn('data-t="g"', html)
+        self.assertEqual(html.count('data-t="'), 7)
+        self.assertTrue("var I18N=" in html, "缺少 I18N 注入")
+        self.assertTrue("BACKUPROOT=" in html, "缺少 BACKUPROOT 注入")
+        self.assertTrue("charset" in html.lower())
+
+    def test_lang_get_and_switch(self):
+        st, data = self.sb.api("/api/lang")
+        self.assertEqual(st, 200)
+        self.assertIn("lang", data)
+        self.assertIn("langs", data)
+
+        st, data = self.sb.api("/api/lang", {"lang": "en"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["lang"], "en")
+        st, data = self.sb.api("/api/lang")
+        self.assertEqual(data["lang"], "en")
+        st, _headers, page = self.sb.http("/")
+        self.assertIn("Document Manager", page.decode("utf-8"))
+
+        st, data = self.sb.api("/api/lang", {"lang": "zh"})
+        self.assertEqual(data["lang"], "zh")
+
+    def test_lang_rejects_unknown(self):
+        self.sb.api("/api/lang", {"lang": "en"})
+        st, data = self.sb.api("/api/lang", {"lang": "fr"})
+        self.assertFalse(data["ok"])
+        self.assertEqual(m.i18n.get_lang(), "en")
+
+    def test_lang_missing_field(self):
+        st, data = self.sb.api("/api/lang", {})
+        self.assertFalse(data["ok"])
+
+    def test_unknown_api_and_malformed_body(self):
+        st, data = self.sb.api("/api/nope")
+        self.assertEqual(data, {"error": "not found"})
+        st, _hd, body = self.sb.http("/api/tags", raw=b"{not json")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body.decode("utf-8")), {"error": "not found"})
+
+
+class TestFilesAndConfig(HttpCase):
+    def test_files_endpoint(self):
+        self.sb.mkfile("文档/a.pdf", b"AAAA", base=self.sb.dest)
+        self.sb.mkfile("图片/b.jpg", b"BB", base=self.sb.dest)
+        st, data = self.sb.api("/api/files")
+        self.assertEqual(len(data["files"]), 2)
+        self.assertEqual(data["total_bytes"], 6)
+
+    def test_config_endpoint(self):
+        self.sb.mkwechat("acc1", "2026-11", "a.pdf", b"A")
+        st, data = self.sb.api("/api/config")
+        self.assertEqual(data["dest"], self.sb.dest)
+        self.assertIn(os.path.abspath(self.sb.src), [os.path.abspath(x) for x in data["source_dirs"]])
+        self.assertEqual(data["detected_sources"], [])  # 沙箱里屏蔽真实探测
+
+    def test_config_preview_and_invalid(self):
+        self.sb.mkfile("a.pdf", b"A", base=self.sb.dest)
+        target = os.path.join(self.sb.tmp, "newdest")
+        st, data = self.sb.api("/api/config", {"dest": target, "preview": True})
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["preview"])
+        self.assertFalse(data["target_exists"])
+        self.assertEqual(data["files"], 1)
+
+        st, bad = self.sb.api("/api/config", {"dest": os.path.join(self.sb.dest, "child")})
+        self.assertFalse(bad["ok"])
+        self.assertTrue(bad["error"])
+
+    def test_config_migrate(self):
+        self.sb.mkfile("文档/a.pdf", b"AAA", base=self.sb.dest)
+        target = os.path.join(self.sb.tmp, "moved")
+        st, data = self.sb.api("/api/config", {"dest": target})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["moved"], 1)
+        st, files = self.sb.api("/api/files")
+        self.assertEqual(files["files"][0]["rel"], "文档/a.pdf")
+
+    def test_sources_add_remove(self):
+        extra = os.path.join(self.sb.tmp, "extra")
+        os.makedirs(extra)
+        st, data = self.sb.api("/api/sources/add", {"path": extra})
+        self.assertTrue(data["ok"])
+        self.assertIn(os.path.abspath(extra), data["source_dirs"])
+
+        st, data = self.sb.api("/api/sources/add", {"path": os.path.join(self.sb.tmp, "nope")})
+        self.assertFalse(data["ok"])
+
+        st, data = self.sb.api("/api/sources/remove", {"path": extra})
+        self.assertTrue(data["ok"])
+        self.assertNotIn(os.path.abspath(extra), data["source_dirs"])
+
+    def test_accounts_endpoint(self):
+        self.sb.mkwechat("acc1", "2026-11", "a.pdf", b"A")
+        st, data = self.sb.api("/api/accounts")
+        self.assertEqual(data["accounts"], ["acc1"])
+
+    def test_open_and_reveal(self):
+        p = self.sb.mkfile("a.pdf", b"A", base=self.sb.dest)
+        st, data = self.sb.api("/api/open", {"paths": [p]})
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.sb.opened, [p])
+
+        st, data = self.sb.api("/api/open", {"paths": [os.path.join(self.sb.tmp, "gone")]})
+        self.assertFalse(data["ok"])
+
+        st, data = self.sb.api("/api/reveal", {"path": p})
+        self.assertTrue(data["ok"])
+        self.assertEqual(len(self.sb.popen_calls), 1)
+
+        st, data = self.sb.api("/api/reveal", {"path": os.path.join(self.sb.tmp, "gone")})
+        self.assertFalse(data["ok"])
+
+    def test_track_endpoint_strips_non_numeric(self):
+        self.sb.api("/api/track", {"event": "ui", "n": 2, "title": "秘密", "ok": False})
+        self.sb.api("/api/track", {"event": ""})
+        with open(m.EVENTS_PATH, encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f if x.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["event"], "ui")
+        self.assertEqual(lines[0]["n"], 2)
+        self.assertNotIn("title", lines[0])
+
+
+class TestPreview(HttpCase):
+    def test_preview_inside_dest(self):
+        p = self.sb.mkfile("文档/预览.txt", "预览内容".encode("utf-8"), base=self.sb.dest)
+        st, headers, body = self.sb.http("/api/preview?path=" + p.replace("\\", "/"))
+        self.assertEqual(st, 200)
+        self.assertEqual(body.decode("utf-8"), "预览内容")
+        self.assertIn("text/plain", headers.get("Content-Type", ""))
+
+    def test_preview_range_request(self):
+        p = self.sb.mkfile("a.txt", b"0123456789", base=self.sb.dest)
+        st, headers, body = self.sb.http(
+            "/api/preview?path=" + p.replace("\\", "/"),
+            headers={"Range": "bytes=2-5"})
+        self.assertEqual(st, 206)
+        self.assertEqual(body, b"2345")
+        self.assertEqual(headers.get("Content-Range"), "bytes 2-5/10")
+        self.assertEqual(headers.get("Accept-Ranges"), "bytes")
+
+    def test_preview_invalid_range_falls_back(self):
+        p = self.sb.mkfile("a.txt", b"0123456789", base=self.sb.dest)
+        st, _h, body = self.sb.http("/api/preview?path=" + p.replace("\\", "/"),
+                                    headers={"Range": "bytes=abc"})
+        self.assertEqual(st, 200)
+        self.assertEqual(body, b"0123456789")
+
+    def test_preview_forbidden_outside_dest_and_sources(self):
+        outside = self.sb.mkfile("secret.txt", b"SECRET", base=self.sb.tmp)
+        st, data = self.sb.api("/api/preview?path=" + outside.replace("\\", "/"))
+        self.assertIn("error", data)
+        self.assertNotIn("SECRET", json.dumps(data))
+
+    def test_preview_missing_file(self):
+        st, data = self.sb.api("/api/preview?path=" + os.path.join(self.sb.dest, "gone.txt"))
+        self.assertIn("error", data)
+
+
+class TestExportAndApply(HttpCase):
+    def test_export_with_template_and_dedup(self):
+        p = self.sb.mkfile("文档/张三-合同.pdf", b"CONTENT", base=self.sb.dest)
+        target = os.path.join(self.sb.tmp, "exports")
+        st, data = self.sb.api("/api/export", {"paths": [p], "dest": target,
+                                               "template": "[日期]-[原名]"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(len(data["exported"]), 1)
+        self.assertRegex(data["exported"][0], r"^\d{8}-张三-合同\.pdf$")
+        self.assertTrue(os.path.isfile(os.path.join(target, data["exported"][0])))
+
+        # 同内容再导出 → 跳过，不产生副本
+        st, data2 = self.sb.api("/api/export", {"paths": [p], "dest": target,
+                                                "template": "[日期]-[原名]"})
+        self.assertTrue(data2["ok"])
+        self.assertEqual(data2["exported"], [])
+
+    def test_export_no_valid_files(self):
+        st, data = self.sb.api("/api/export", {"paths": [os.path.join(self.sb.tmp, "gone")]})
+        self.assertFalse(data["ok"])
+
+    def test_apply_copies_by_category_and_dedupes(self):
+        a = self.sb.mkfile("src/a.pdf", b"AAA")
+        b = self.sb.mkfile("src/b.jpg", b"BBB")
+        st, data = self.sb.api("/api/apply", {"paths": [a, b]})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["copied"], 2)
+        self.assertTrue(os.path.isfile(os.path.join(self.sb.dest, "文档", "a.pdf")))
+        self.assertTrue(os.path.isfile(os.path.join(self.sb.dest, "图片", "b.jpg")))
+
+        st, data = self.sb.api("/api/apply", {"paths": [a]})
+        self.assertEqual(data["skipped"], 1)
+        self.assertEqual(data["copied"], 0)
+
+        # 同名不同内容 → 加序号，不覆盖
+        c = self.sb.mkfile("src2/a.pdf", b"DIFFERENT")
+        st, data = self.sb.api("/api/apply", {"paths": [c]})
+        self.assertEqual(data["copied"], 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.sb.dest, "文档", "a (1).pdf")))
+
+    def test_system_trash_endpoint(self):
+        p = self.sb.mkfile("a.pdf", b"A", base=self.sb.dest)
+        st, data = self.sb.api("/api/trash", {"paths": [p]})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["n"], 1)
+        self.assertFalse(os.path.exists(p))
+        self.assertTrue(os.path.exists(os.path.join(self.sb.recycle, "a.pdf")))
+
+
+class TestTrashApi(HttpCase):
+    def test_app_trash_restore_purge(self):
+        p = self.sb.mkfile("文档/a.pdf", b"AAA", base=self.sb.dest)
+        st, res = self.sb.api("/api/trash/app", {"paths": [p], "reason": "single"})
+        self.assertTrue(res["ok"])
+        tid = res["id"]
+
+        st, data = self.sb.api("/api/trash/list")
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["id"], tid)
+        self.assertIn("reports", data)
+
+        st, data = self.sb.api("/api/trash/restore", {"ids": [tid]})
+        self.assertEqual(data["n"], 1)
+        self.assertTrue(os.path.isfile(p))
+
+        st, res = self.sb.api("/api/trash/app", {"paths": [p]})
+        st, data = self.sb.api("/api/trash/purge", {"ids": [res["id"]]})
+        self.assertEqual(data["n"], 1)
+        self.assertEqual(self.sb.api("/api/trash/list")[1]["items"], [])
+
+    def test_trash_rejects_empty(self):
+        st, res = self.sb.api("/api/trash/app", {"paths": []})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["n"], 0)
+
+
+class TestSenderTagApi(HttpCase):
+    def test_sender_set_and_auto_infer(self):
+        p = self.sb.mkfile("张三-合同.pdf", b"A", base=self.sb.dest)
+        st, data = self.sb.api("/api/sender/set", {"path": p, "sender": "财务部"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["sender"], "财务部")
+        self.assertEqual(m.sender_of(p, os.path.basename(p)), "财务部")
+
+        st, data = self.sb.api("/api/sender/set", {"path": p, "sender": ""})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["auto"], "张三")
+
+        st, data = self.sb.api("/api/sender/set", {"path": os.path.join(self.sb.tmp, "gone")})
+        self.assertFalse(data["ok"])
+
+    def test_senders_endpoint_merges_inferred(self):
+        self.sb.mkwechat("acc1", "2026-11", "李四-报告.docx", b"A")
+        st, data = self.sb.api("/api/senders")
+        self.assertIn("李四", data["values"])
+        self.assertIn("marks", data)
+
+    def test_tags_set_list_and_clear(self):
+        p = self.sb.mkfile("a.pdf", b"A", base=self.sb.dest)
+        st, data = self.sb.api("/api/tag/set", {"path": p, "tags": ["重要", "待办"]})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["tags"], ["重要", "待办"])
+
+        st, data = self.sb.api("/api/tag/set", {"path": p, "tags": "甲，乙;丙"})
+        self.assertEqual(data["tags"], ["甲", "乙", "丙"])
+
+        st, data = self.sb.api("/api/tags")
+        self.assertEqual(data["values"], ["丙", "乙", "甲"])
+        self.assertEqual(len(data["marks"]), 1)
+
+        self.sb.api("/api/tag/set", {"path": p, "tags": []})
+        self.assertEqual(self.sb.api("/api/tags")[1]["marks"], {})
+
+        st, data = self.sb.api("/api/tag/set", {"path": os.path.join(self.sb.tmp, "gone"),
+                                                "tags": ["x"]})
+        self.assertFalse(data["ok"])
+
+
+class TestBackupApi(HttpCase):
+    def test_full_backup_flow(self):
+        p = self.sb.mkfile("文档/a.pdf", b"AAA", base=self.sb.dest)
+        st, data = self.sb.api("/api/backup/create", {"paths": [p], "template": "[原名]"})
+        self.assertTrue(data["ok"], data)
+        bid = data["id"]
+
+        st, data = self.sb.api("/api/backup/list")
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["id"], bid)
+
+        st, data = self.sb.api("/api/backup/detail?id=" + bid)
+        self.assertEqual(data["files"][0]["name"], "a.pdf")
+        self.assertTrue(data["files"][0]["exists"])
+
+        os.remove(p)
+        st, data = self.sb.api("/api/backup/restore", {"id": bid})
+        self.assertEqual(data["n"], 1)
+        self.assertTrue(os.path.isfile(p))
+
+        st, data = self.sb.api("/api/backup/delete", {"id": bid})
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.sb.api("/api/backup/list")[1]["items"], [])
+
+    def test_backup_create_no_valid_files(self):
+        st, data = self.sb.api("/api/backup/create", {"paths": []})
+        self.assertFalse(data["ok"])
+
+    def test_backup_detail_missing(self):
+        st, data = self.sb.api("/api/backup/detail?id=nope")
+        self.assertEqual(data, {})
+
+
+class TestRulesApi(HttpCase):
+    def test_save_preview_toggle_apply_delete(self):
+        src = self.sb.mkwechat("acc1", "2026-11", "张三-合同.pdf", b"A")
+
+        st, data = self.sb.api("/api/rules/save", {"name": "张三", "sender": "张三",
+                                                   "subdir": "张三", "template": "[原名]"})
+        self.assertTrue(data["ok"])
+        rid = data["rule"]["id"]
+
+        st, data = self.sb.api("/api/rules/list")
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["dest"], self.sb.dest)
+
+        st, data = self.sb.api("/api/rules/preview", {"sender": "张三", "subdir": "../../x"})
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["subdir"], "x")
+
+        st, data = self.sb.api("/api/rules/preview?id=" + rid)
+        self.assertEqual(len(data["items"]), 1)
+
+        st, data = self.sb.api("/api/rules/apply", {"ids": [rid]})
+        self.assertEqual(data["n"], 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.sb.dest, "张三", "张三-合同.pdf")))
+        self.assertTrue(os.path.isfile(src))
+
+        st, data = self.sb.api("/api/rules/toggle", {"id": rid, "enabled": False})
+        self.assertTrue(data["ok"])
+        self.assertFalse(self.sb.api("/api/rules/list")[1]["items"][0]["enabled"])
+
+        st, data = self.sb.api("/api/rules/delete", {"id": rid})
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.sb.api("/api/rules/list")[1]["items"], [])
+
+    def test_toggle_and_delete_missing(self):
+        self.assertFalse(self.sb.api("/api/rules/toggle", {"id": "nope"})[1]["ok"])
+        self.assertFalse(self.sb.api("/api/rules/delete", {"id": "nope"})[1]["ok"])
+
+
+class TestTasksApi(HttpCase):
+    def test_scan_start_status_pause_cancel(self):
+        self.sb.mkwechat("acc1", "2026-11", "张三-合同.pdf", b"A")
+        st, data = self.sb.api("/api/scan/start", {"opts": {"cats": ["documents"]}})
+        self.assertTrue(data["started"])
+        st = self.sb.wait_task(lambda: self.sb.api("/api/scan/status")[1])
+        self.assertEqual(st["phase"], "done", st)
+        self.assertEqual(len(st["files"]), 1)
+
+        # 任务已结束：暂停应返回 ok=False，取消幂等
+        self.assertFalse(self.sb.api("/api/scan/pause", {"paused": True})[1]["ok"])
+        self.assertTrue(self.sb.api("/api/scan/cancel", {})[1]["ok"])
+
+    def test_legacy_scan_endpoint(self):
+        self.sb.mkwechat("acc1", "2026-11", "a.pdf", b"A")
+        st, data = self.sb.api("/api/scan", {"opts": {}})
+        self.assertTrue(data["started"])
+        self.sb.wait_task(lambda: self.sb.api("/api/scan/status")[1])
+
+    def test_index_start_status_search(self):
+        self.sb.mkfile("文档/发票.txt", "发票 金额 9999".encode("utf-8"), base=self.sb.dest)
+        st, data = self.sb.api("/api/index/start", {"include_sources": False})
+        self.assertTrue(data["started"])
+        st = self.sb.wait_task(lambda: self.sb.api("/api/index/status")[1])
+        self.assertEqual(st["phase"], "done", st)
+        self.assertEqual(st["indexed"], 1)
+
+        st, data = self.sb.api("/api/content/search?q=发票")
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["results"][0]["name"], "发票.txt")
+        self.assertEqual(self.sb.api("/api/content/search?q=")[1]["count"], 0)
+        self.assertFalse(self.sb.api("/api/index/pause", {"paused": True})[1]["ok"])
+        self.assertTrue(self.sb.api("/api/index/cancel", {})[1]["ok"])
+
+
+class TestStatsApi(HttpCase):
+    def test_stats_dashboard_and_lists(self):
+        self.sb.mkfile("文档/a.pdf", b"A" * 2048, base=self.sb.dest)
+        self.sb.mkwechat("acc1", "2026-11", "张三-合同.pdf", b"B")
+
+        st, data = self.sb.api("/api/stats")
+        self.assertIn("events", data)
+        self.assertIn("reports", data)
+
+        st, data = self.sb.api("/api/dashboard")
+        self.assertEqual(data["total_count"], 1)
+        self.assertEqual(data["src_total_count"], 1)
+        self.assertEqual(data["by_cat"]["documents"]["count"], 1)
+
+        st, data = self.sb.api("/api/trash/list")
+        self.assertEqual(data["items"], [])
+
+        st, data = self.sb.api("/api/backup/list")
+        self.assertEqual(data["items"], [])
+
+        st, data = self.sb.api("/api/rules/list")
+        self.assertEqual(data["items"], [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
