@@ -238,17 +238,28 @@ class TestConcurrency(unittest.TestCase):
         with Sandbox() as sb:
             sb.mkwechat("acc1", "2026-11", "a.pdf", b"A")
             results = []
+            gate = threading.Event()
+
+            def slow_worker(opts):
+                """占住任务槽，确保并发调用都能看到 running=True（不受扫描速度影响）。"""
+                m._scan_set(running=True, phase="collect")
+                gate.wait(5)
+                m._scan_set(running=False, phase="done")
 
             def start():
                 results.append(m.start_scan({}))
 
-            threads = [threading.Thread(target=start) for _ in range(4)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            orig, m.scan_worker = m.scan_worker, slow_worker
+            try:
+                threads = [threading.Thread(target=start) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            finally:
+                m.scan_worker = orig
             self.assertEqual(sorted(results), [False, False, False, True])
-            sb.wait_task(m.scan_status)
+            gate.set()
 
 
 class TestConfigPersistenceViaApi(unittest.TestCase):

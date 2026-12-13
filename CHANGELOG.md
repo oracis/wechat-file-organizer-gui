@@ -14,6 +14,7 @@
 ### 安全加固
 - **同源防护**：本地 Web 服务只接受回环 `Host`（防 DNS rebinding），带 `Origin` 的请求必须与本机同源；所有写操作强制 `Content-Type: application/json` 且校验随机 `X-CSRF-Token`（启动时生成、注入首页）。跨站请求、`Origin: null`、伪造令牌一律 403，非 JSON 写请求 415。此前任意网页可跨站触发删除、备份、移动目录等特权文件操作。
 - **HTML 注入**：前端 `esc()` 原先用 `textContent/innerHTML` 转义，不处理引号，文件名含 `"` 时可逃逸属性注入事件处理器；改为显式转义 `& < > " '`。
+- **预览沙箱**：`/api/preview` 的所有响应（含 Range 206）加 `Content-Security-Policy: sandbox; default-src 'none'` 与 `X-Content-Type-Options: nosniff`。微信收到的 HTML/SVG 在预览时无法再于 `127.0.0.1:8765` 这个特权源下执行脚本——否则它能读首页拿到 CSRF 令牌、继而调用删除/备份等特权接口。首页另加 `X-Frame-Options: DENY` 与限制外连的 CSP（`connect-src 'self'`、`frame-ancestors 'none'`）。
 - **启动脚本改由生成器产出**：技能市场不接受 `.bat` 扩展名，改由 `web-manager/scripts/make_launcher.py` 生成（GBK + CRLF，1117 字节），脚本自动定位 `wechat_manager.py` 所在目录，同时适配「仓库/桌面根目录平铺」与「技能包 scripts/」两种布局。仓库内 `启动微信文档管理器.bat` 与桌面版都由它重出、字节一致，**不再手工维护 bat**；双击体验不变。
 
 ### 新增

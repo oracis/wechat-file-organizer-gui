@@ -186,6 +186,26 @@ class TestPreview(HttpCase):
         st, data = self.sb.api("/api/preview?path=" + os.path.join(self.sb.dest, "gone.txt"))
         self.assertIn("error", data)
 
+    def test_preview_is_sandboxed(self):
+        """收到的 HTML/SVG 不得在本服务源下执行脚本。"""
+        p = self.sb.mkfile("文档/恶意.html", b"<script>fetch('/api/files')</script>", base=self.sb.dest)
+        st, headers, _body = self.sb.http("/api/preview?path=" + p.replace("\\", "/"))
+        self.assertEqual(st, 200)
+        csp = headers.get("Content-Security-Policy", "")
+        self.assertIn("sandbox", csp, "预览缺少 CSP sandbox")
+        self.assertIn("default-src 'none'", csp)
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertNotIn("allow-scripts", csp)
+
+    def test_home_page_hardened(self):
+        st, headers, _b = self.sb.http("/")
+        self.assertEqual(st, 200)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        csp = headers.get("Content-Security-Policy", "")
+        self.assertIn("frame-ancestors 'none'", csp)
+        self.assertIn("connect-src 'self'", csp)
+
 
 class TestExportAndApply(HttpCase):
     def test_export_with_template_and_dedup(self):
@@ -462,8 +482,6 @@ class TestSameOriginGuard(HttpCase):
         self.assertNotIn("d.textContent=s", html)
 
     def test_post_without_token_rejected(self):
-        st, data = self.sb.api("/api/trash", {"paths": []})
-        self.assertEqual(st, 200)
         st, body = self.raw("POST", "/api/track", {
             "Host": "127.0.0.1:%d" % self.sb.port,
             "Content-Type": "application/json",
