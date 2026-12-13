@@ -1,4 +1,5 @@
 @echo off
+rem 由 make_launcher.py 生成，可随时重新生成；请勿手工编辑
 chcp 936 >nul 2>nul
 title 微信文档管理器
 color 0A

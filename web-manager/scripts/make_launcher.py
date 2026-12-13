@@ -2,13 +2,18 @@
 """生成 Windows 双击启动脚本（GBK + CRLF，符合项目 bat 规范）。
 
 技能市场不接受 .bat 扩展名随包分发，所以启动脚本改为本地生成：
-    py -3 scripts/make_launcher.py
-生成后双击 scripts/启动微信文档管理器.bat 即可。
+
+    py -3 scripts/make_launcher.py     # 技能包内（wechat_manager.py 在 scripts/）
+    py -3 make_launcher.py             # 仓库/桌面（wechat_manager.py 在同级）
+
+脚本会自动找到 `wechat_manager.py` 所在目录并生成 `启动微信文档管理器.bat`。
+生成物可随时重新生成，请勿手工编辑。
 """
 import os
 import sys
 
 BAT = """@echo off
+rem 由 make_launcher.py 生成，可随时重新生成；请勿手工编辑
 chcp 936 >nul 2>nul
 title 微信文档管理器
 color 0A
@@ -58,10 +63,23 @@ if errorlevel 1 (
 )
 """
 
+NAME = "启动微信文档管理器.bat"
+
+
+def target_dir():
+    """定位 wechat_manager.py 所在目录：脚本同级优先，其次上一级。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isfile(os.path.join(here, "wechat_manager.py")):
+        return here
+    parent = os.path.dirname(here)
+    if os.path.isfile(os.path.join(parent, "wechat_manager.py")):
+        return parent
+    return here
+
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    out = os.path.join(here, "启动微信文档管理器.bat")
+    out_dir = target_dir()
+    out = os.path.join(out_dir, NAME)
     data = BAT.replace("\r\n", "\n").replace("\n", "\r\n").encode("gbk")
     with open(out, "wb") as f:
         f.write(data)
