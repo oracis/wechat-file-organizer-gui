@@ -31,7 +31,7 @@ import wechat_manager as m  # noqa: E402
 PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
-    "VAULT_DIR", "INVOICE_PATH",
+    "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR",
 )
 
 # 导入时的初始任务状态，用于每个用例前重置
@@ -103,6 +103,7 @@ class Sandbox:
             "INDEX_PATH": os.path.join(self.state, "index.json"),
             "VAULT_DIR": os.path.join(self.state, "vault"),
             "INVOICE_PATH": os.path.join(self.state, "invoices.json"),
+            "SHARE_DIR": os.path.join(self.state, "shares"),
         }
         for name, value in mapping.items():
             self._attr_backup[name] = getattr(m, name)

@@ -1,0 +1,255 @@
+# -*- coding: utf-8 -*-
+"""单元测试：v2.8 打包分享（ZIP 核心、后端安全门、HTTP 接口）。"""
+import os
+import sys
+import re
+import json
+import zipfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from sandbox import Sandbox  # noqa: E402
+import share as sh  # noqa: E402
+import wechat_manager as m  # noqa: E402
+
+
+class _FakeAESZip:
+    """包装标准 ZipFile，仅记录密码调用，避免依赖 pyzipper。"""
+
+    def __init__(self, path, mode, owner):
+        self.owner = owner
+        self.zf = zipfile.ZipFile(path, mode, compression=zipfile.ZIP_DEFLATED)
+
+    def setpassword(self, pwd):
+        self.owner.passwords.append(pwd)
+
+    def write(self, path, arcname):
+        self.zf.write(path, arcname)
+
+    def close(self):
+        self.zf.close()
+
+
+class _FakeZipper:
+    """pyzipper 兼容替身：验证 AES 分支确实被调用。"""
+
+    WZ_AES = 99
+    ZIP_DEFLATED = zipfile.ZIP_DEFLATED
+
+    def __init__(self):
+        self.calls = []
+        self.passwords = []
+
+    def AESZipFile(self, path, mode, **kwargs):
+        self.calls.append(kwargs)
+        return _FakeAESZip(path, mode, self)
+
+
+class TestBuildZip(unittest.TestCase):
+    def test_basic_pack_and_names(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a/a.pdf", b"AAA", base=sb.tmp)
+            b = sb.mkfile("b/b.txt", b"BBB", base=sb.tmp)
+            out = os.path.join(sb.tmp, "out.zip")
+            r = sh.build_zip([a, b], out, names=["合同.pdf", "说明.txt"])
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["n"], 2)
+            self.assertEqual(r["bytes"], 6)
+            self.assertTrue(os.path.isfile(out))
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(sorted(z.namelist()), ["合同.pdf", "说明.txt"])
+                self.assertEqual(z.read("合同.pdf"), b"AAA")
+                self.assertEqual(z.read("说明.txt"), b"BBB")
+
+    def test_duplicate_names_get_number_suffix(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("x/a.pdf", b"AAA", base=sb.tmp)
+            b = sb.mkfile("y/a.pdf", b"BBB", base=sb.tmp)
+            out = os.path.join(sb.tmp, "dup.zip")
+            r = sh.build_zip([a, b], out, names=["a.pdf", "a.pdf"])
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(sorted(z.namelist()), ["a (1).pdf", "a.pdf"])
+
+    def test_invalid_paths_skipped(self):
+        with Sandbox() as sb:
+            good = sb.mkfile("good.pdf", b"OK", base=sb.tmp)
+            out = os.path.join(sb.tmp, "skip.zip")
+            r = sh.build_zip([None, 123, os.path.join(sb.tmp, "gone.pdf"), good], out)
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["n"], 1)
+
+    def test_all_invalid_returns_not_ok(self):
+        with Sandbox() as sb:
+            r = sh.build_zip([], os.path.join(sb.tmp, "empty.zip"))
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["n"], 0)
+
+    def test_keep_rel_structure(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("文档/2026-11/a.pdf", b"A", base=sb.tmp)
+            b = sb.mkfile("b.txt", b"B", base=sb.tmp)
+            out = os.path.join(sb.tmp, "rel.zip")
+            r = sh.build_zip([a, b], out, rels=["文档/2026-11", ""])
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(sorted(z.namelist()), ["b.txt", "文档/2026-11/a.pdf"])
+
+    def test_zip_slip_is_sanitized(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a.pdf", b"A", base=sb.tmp)
+            out = os.path.join(sb.tmp, "safe.zip")
+            sh.build_zip([a], out, names=["../evil.pdf"],
+                         rels=["../../etc/..\\win"])
+            with zipfile.ZipFile(out) as z:
+                names = z.namelist()
+            self.assertEqual(len(names), 1)
+            arc = names[0]
+            self.assertNotIn("..", arc)
+            self.assertNotIn("\\", arc)
+            self.assertFalse(arc.startswith("/"))
+            self.assertNotIn(":", arc)
+
+    def test_deflate_compression(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a.txt", b"A" * 4096, base=sb.tmp)
+            out = os.path.join(sb.tmp, "deflate.zip")
+            sh.build_zip([a], out)
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(z.infolist()[0].compress_type, zipfile.ZIP_DEFLATED)
+
+    def test_password_with_pyzipper_uses_aes(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a.pdf", b"A", base=sb.tmp)
+            fake = _FakeZipper()
+            out = os.path.join(sb.tmp, "aes.zip")
+            r = sh.build_zip([a], out, password="secret", zipper=fake)
+            self.assertTrue(r["encrypted"])
+            self.assertEqual(r["warning_code"], "")
+            self.assertEqual(fake.calls[0]["encryption"], 99)
+            self.assertEqual(fake.passwords, [b"secret"])
+            self.assertTrue(os.path.isfile(out))
+
+    def test_password_without_pyzipper_degrades(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a.pdf", b"CONFIDENTIAL", base=sb.tmp)
+            out = os.path.join(sb.tmp, "plain.zip")
+            r = sh.build_zip([a], out, password="secret", zipper=False)
+            self.assertFalse(r["encrypted"])
+            self.assertEqual(r["warning_code"], "need_pyzipper")
+            self.assertTrue(r["warning"])
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(z.read("a.pdf"), b"CONFIDENTIAL")
+
+
+class TestShareZipBackend(unittest.TestCase):
+    def test_default_dir_and_auto_name(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("文档/合同.pdf", b"CONTRACT", base=sb.dest)
+            r = m.share_zip([p], template="[原名]")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["n"], 1)
+            self.assertEqual(os.path.dirname(r["path"]), os.path.abspath(m.SHARE_DIR))
+            self.assertRegex(os.path.basename(r["path"]), r"^分享-\d{8}-\d{6}-[0-9a-f]{6}\.zip$")
+            with zipfile.ZipFile(r["path"]) as z:
+                self.assertEqual(z.namelist(), ["合同.pdf"])
+
+    def test_custom_dest_and_name(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            dest = os.path.join(sb.tmp, "my shares")
+            r = m.share_zip([p], dest=dest, name="报价单 V2.zip", template="[原名]")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(os.path.basename(r["path"]), "报价单 V2.zip")
+            self.assertEqual(os.path.dirname(r["path"]), os.path.abspath(dest))
+
+    def test_existing_zip_not_overwritten(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            first = m.share_zip([p], dest=os.path.join(sb.tmp, "s"), name="pack")
+            # 手工占用同名文件后再打一次，应自动加 (1)
+            with open(os.path.join(sb.tmp, "s", "pack.zip"), "wb") as f:
+                f.write(b"OLD")
+            second = m.share_zip([p], dest=os.path.join(sb.tmp, "s"), name="pack")
+            self.assertEqual(os.path.basename(first["path"]), "pack.zip")
+            self.assertEqual(os.path.basename(second["path"]), "pack (1).zip")
+
+    def test_source_file_rejected(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("聊天/合同.pdf", b"SECRET", base=sb.src)
+            r = m.share_zip([p])
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["error"], "no valid files")
+            self.assertTrue(os.path.isfile(p), "源文件绝不能被改动")
+            self.assertEqual(sb.read(p), b"SECRET")
+
+    def test_keep_rel_structure(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("财务/发票/2026-12/a.pdf", b"A", base=sb.dest)
+            r = m.share_zip([p], template="[原名]", keep_rel=True)
+            with zipfile.ZipFile(r["path"]) as z:
+                self.assertEqual(z.namelist(), ["财务/发票/2026-12/a.pdf"])
+
+    def test_template_applied(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            r = m.share_zip([p], template="[日期]-[原名]")
+            with zipfile.ZipFile(r["path"]) as z:
+                self.assertRegex(z.namelist()[0], r"^\d{8}-a\.pdf$")
+
+
+class TestShareApi(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox()
+        self.sb.__enter__()
+        self.addCleanup(self.sb.__exit__, None, None, None)
+        self.file = self.sb.mkfile("文档/合同.pdf", b"CONTRACT", base=self.sb.dest)
+        self.source = self.sb.mkfile("聊天/原始.pdf", b"SOURCE", base=self.sb.src)
+        self.sb.start_server()
+
+    def test_api_zip_success(self):
+        st, d = self.sb.api("/api/share/zip",
+                            {"paths": [self.file], "template": "[原名]"})
+        self.assertEqual(st, 200)
+        self.assertTrue(d["ok"], d)
+        self.assertEqual(d["n"], 1)
+        self.assertTrue(os.path.isfile(d["path"]))
+        with zipfile.ZipFile(d["path"]) as z:
+            self.assertEqual(z.namelist(), ["合同.pdf"])
+
+    def test_api_rejects_source_paths(self):
+        st, d = self.sb.api("/api/share/zip", {"paths": [self.source]})
+        self.assertEqual(st, 200)
+        self.assertFalse(d["ok"])
+
+    def test_api_no_files(self):
+        st, d = self.sb.api("/api/share/zip", {"paths": []})
+        self.assertEqual(st, 200)
+        self.assertFalse(d["ok"])
+
+    def test_api_csrf_required(self):
+        import http.client
+        body = json.dumps({"paths": [self.file]}).encode("utf-8")
+        c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
+        c.putrequest("POST", "/api/share/zip", skip_host=True, skip_accept_encoding=True)
+        c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Content-Length", str(len(body)))
+        c.putheader("X-CSRF-Token", "forged")
+        c.endheaders(body)
+        r = c.getresponse()
+        r.read()
+        status = r.status
+        c.close()
+        self.assertEqual(status, 403)
+
+    def test_api_encrypted_response_flags(self):
+        st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
+                                               "password": "pwd"})
+        self.assertEqual(st, 200)
+        self.assertTrue(d["ok"])
+        self.assertIn("encrypted", d)
+        self.assertIn("warning_code", d)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

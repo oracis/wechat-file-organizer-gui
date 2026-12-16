@@ -34,6 +34,7 @@ from datetime import datetime
 import i18n  # 与 GUI 共用同一套语言包（zh / en）
 import vault  # v2.6 加密保险箱：PBKDF2 + ChaCha20 + HMAC（零依赖）
 import invoice  # v2.7 发票识别与金额提取（纯标准库）
+import share  # v2.8 打包分享：标准库 zipfile，可选 pyzipper AES 增强
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -49,6 +50,8 @@ REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "re
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backups")
 BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_dirs.json")
 BACKUP_INDEX_LOCK = threading.Lock()
+# v2.8 打包分享：生成的 ZIP 默认落此目录，便于发送；不动源文件
+SHARE_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "shares")
 # 自动归档规则（P2）：规则配置本地持久化，命中后复制源文件到归档子目录
 RULES_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "rules.json")
 # v2.6 加密保险箱：清单与密文存此目录；密钥仅内存驻留，不落盘
@@ -1529,6 +1532,57 @@ def backup_create(paths, dest="", template="", keep_rel=False):
             "failed": failed, "dest": dest, "bytes": manifest["bytes"]}
 
 
+def share_zip(paths, dest="", name="", template="", keep_rel=False, password=""):
+    """v2.8 打包分享：把勾选的已整理副本打成一个 ZIP，便于发送。
+
+    安全门与保险箱一致：只接受归档目录内的文件，绝不打包微信源文件。
+    与 backup_create 的区别：产出单个可发送的 ZIP，不生成可恢复的 manifest。
+    """
+    valid = [p for p in (paths or []) if isinstance(p, str) and _in_archive(p)]
+    if not valid:
+        return {"ok": False, "error": "no valid files", "n": 0}
+    dest = os.path.abspath(dest) if dest else SHARE_DIR
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "n": 0}
+
+    base = str(name or "").strip()
+    if base:
+        base = re.sub(r'[\\/:*?"<>|]', "", base).strip(" .")
+        if base.lower().endswith(".zip"):
+            base = base[:-4]
+        base = base or "share"
+    else:
+        base = "分享-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    out_path = os.path.join(dest, base + ".zip")
+    i = 1
+    while os.path.exists(out_path):
+        out_path = os.path.join(dest, "%s (%d).zip" % (base, i))
+        i += 1
+
+    names, rels = [], []
+    root = os.path.abspath(dest_dir())
+    for p in valid:
+        nm = os.path.basename(p)
+        names.append(render_export_name(template, nm, os.path.getmtime(p), sender_of(p, nm)))
+        rel = ""
+        if keep_rel:
+            ap = os.path.abspath(p)
+            if ap.lower().startswith(root.lower() + os.sep):
+                rel = os.path.dirname(os.path.relpath(ap, root))
+        rels.append(rel)
+
+    res = share.build_zip(valid, out_path, names=names, rels=rels, password=password)
+    res.setdefault("dest", dest)
+    if res.get("ok"):
+        write_report("share", [{"path": x["path"], "size": x["size"]} for x in res["files"]],
+                     res.get("failed", []), {"zip": out_path, "encrypted": res["encrypted"]})
+        track_event("share", n=res["n"], failed=len(res.get("failed", [])),
+                    bytes=res["bytes"], encrypted=bool(res["encrypted"]))
+    return res
+
+
 def backup_list():
     """列出备份任务（按时间倒序），扫描所有已知备份根目录。"""
     out = []
@@ -2142,6 +2196,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
 <button id="anone" data-i18n="web.select_none">全不选</button>
 <button id="aopen" disabled data-i18n="web.open_sel">打开选中</button>
 <button id="abak" disabled data-i18n="v2.backup_sel">备份选中</button>
+<button id="ashare" disabled data-i18n="v2.share_sel">打包分享</button>
 <button id="adel" disabled data-i18n="web.del_sel">删除选中</button>
 <span class="count" id="ca"></span>
 </div>
@@ -2274,6 +2329,11 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
       <button id="bakcatgo" data-i18n="v2.backup_go">备份该类</button>
       <span class="count" id="bakcatstat"></span>
     </div>
+    <div class="cfg-row">
+      <label data-i18n="v2.share_quickcat">按分类打包</label>
+      <button id="sharecatgo" data-i18n="v2.share_go">打包该类</button>
+      <span class="hint" data-i18n="v2.share_cat_hint">使用上方选中的分类，打成单个 ZIP 便于发送</span>
+    </div>
   </div>
   <h3 class="sech" data-i18n="v2.backup_history">备份记录</h3>
   <div class="tools"><button id="bakload" data-i18n="v2.backup_reload">刷新列表</button><span class="count" id="bakstat"></span></div>
@@ -2367,6 +2427,32 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   <div class="row">
     <button id="bakcancel" data-i18n="web.cancel">取消</button>
     <button class="primary" id="bakgo" data-i18n="v2.backup_start">开始备份</button>
+  </div>
+</div>
+</div>
+<div class="mask" id="sharemask">
+<div class="dlg">
+  <h2 data-i18n="v2.share_title">打包分享</h2>
+  <div class="hint" id="sharehint"></div>
+  <label for="sharedestinput" data-i18n="v2.share_dest">保存位置</label>
+  <input id="sharedestinput" data-i18n-ph="v2.share_dest_ph" placeholder="留空使用默认分享目录" autocomplete="off">
+  <label for="sharenameinput" data-i18n="v2.share_name">压缩包文件名</label>
+  <input id="sharenameinput" data-i18n-ph="v2.share_name_ph" placeholder="留空自动生成" autocomplete="off">
+  <label for="sharetpl" data-i18n="v2.export_tpl">命名模板</label>
+  <select id="sharetpl">
+    <option value="[日期]-[发送人]-[原名]" data-i18n="v2.tpl_ds">日期-发送人-原名</option>
+    <option value="[日期]-[原名]" data-i18n="v2.tpl_d">日期-原名</option>
+    <option value="[发送人]-[原名]" data-i18n="v2.tpl_s">发送人-原名</option>
+    <option value="[原名]" data-i18n="v2.tpl_o">原名</option>
+  </select>
+  <label for="sharepwd" data-i18n="v2.share_pwd">解压密码（可选）</label>
+  <input id="sharepwd" type="password" data-i18n-ph="v2.share_pwd_ph" placeholder="留空不加密" autocomplete="off">
+  <div class="hint" data-i18n="v2.share_pwd_tip">加密包需要可选组件 pyzipper；未安装时会自动生成无密码 ZIP 并提示。</div>
+  <label class="chk" style="margin-top:12px"><input type="checkbox" id="sharerel"> <span data-i18n="v2.backup_keeprel">保留归档分类子目录</span></label>
+  <div class="pv" id="sharepv" data-i18n="v2.share_pv">将打包 N 个文件</div>
+  <div class="row">
+    <button id="sharecancel" data-i18n="web.cancel">取消</button>
+    <button class="primary" id="sharego" data-i18n="v2.share_start">开始打包</button>
   </div>
 </div>
 </div>
@@ -2619,6 +2705,7 @@ function renderA(){
   var hdr=document.getElementById('ahdr');hdr.checked=allRows.length>0&&selCount===allRows.length;hdr.indeterminate=selCount>0&&selCount<allRows.length;
   document.getElementById('aopen').disabled=!SEL.size;
   document.getElementById('abak').disabled=!SEL.size;
+  document.getElementById('ashare').disabled=!SEL.size;
   document.getElementById('adel').disabled=!SEL.size;
 }
 function openMany(paths){
@@ -3071,6 +3158,50 @@ document.getElementById('baklist').addEventListener('click',function(e){
     });
   }
 });
+
+// ---- v2.8 打包分享（ZIP，便于发送）----
+var SHAREPATHS=[];
+function openShareModal(paths){
+  SHAREPATHS=paths.slice(0,500);
+  if(!SHAREPATHS.length){toast(T('web.toast_no_sel'));return}
+  document.getElementById('sharedestinput').value='';
+  document.getElementById('sharenameinput').value='';
+  document.getElementById('sharetpl').value='[日期]-[原名]';
+  document.getElementById('sharepwd').value='';
+  document.getElementById('sharerel').checked=false;
+  document.getElementById('sharehint').textContent=T('v2.share_hint',{n:SHAREPATHS.length});
+  document.getElementById('sharepv').textContent=T('v2.share_pv',{n:SHAREPATHS.length});
+  document.getElementById('sharemask').classList.add('on');
+}
+function closeShareModal(){document.getElementById('sharemask').classList.remove('on');SHAREPATHS=[]}
+document.getElementById('sharecancel').onclick=closeShareModal;
+document.getElementById('sharemask').onclick=function(e){if(e.target===this)closeShareModal()};
+document.getElementById('ashare').onclick=function(){openShareModal(Array.from(SEL))};
+document.getElementById('sharecatgo').onclick=function(){
+  var cat=document.getElementById('bakcat').value;
+  var rows=cat?AF.filter(function(x){return x.cat===cat}):AF;
+  if(!rows.length){toast(T('v2.share_empty_cat'));return}
+  openShareModal(rows.map(function(x){return x.path}));
+};
+document.getElementById('sharego').onclick=function(){
+  if(!SHAREPATHS.length)return;
+  var btn=this;btn.disabled=true;
+  post('/api/share/zip',{paths:SHAREPATHS,dest:document.getElementById('sharedestinput').value.trim(),
+    name:document.getElementById('sharenameinput').value.trim(),
+    template:document.getElementById('sharetpl').value,
+    keep_rel:document.getElementById('sharerel').checked,
+    password:document.getElementById('sharepwd').value},function(d){
+    btn.disabled=false;
+    if(!d.ok){toast(d.error||T('web.err_fail'));return}
+    closeShareModal();
+    var msg=T('v2.share_done',{n:d.n});
+    if(d.warning_code==='need_pyzipper')msg+=' · '+T('v2.share_nopwd');
+    toast(msg);
+    if(confirm(T('v2.share_locate_q')))post('/api/reveal',{path:d.path},function(z){
+      if(!z.ok)toast(z.error||T('web.err_locate'));
+    });
+  });
+};
 
 // ---- 自动归档规则（按人/群、类型、时间）----
 var RULELIST=[],RULEEDIT=null,RULEPREVID='';
@@ -3742,6 +3873,25 @@ V2_STRINGS = {
     "v2.backup_restored": {"zh": "已恢复 {n} 个文件", "en": "Restored {n} file(s)"},
     "v2.backup_done": {"zh": "已备份 {n} 个文件", "en": "Backed up {n} file(s)"},
     "v2.backup_deleted": {"zh": "备份已移入回收站", "en": "Backup moved to Recycle Bin"},
+    "v2.share_sel": {"zh": "打包分享", "en": "Share as ZIP"},
+    "v2.share_quickcat": {"zh": "按分类打包", "en": "Share by category"},
+    "v2.share_go": {"zh": "打包该类", "en": "Share category"},
+    "v2.share_cat_hint": {"zh": "使用上方选中的分类，打成单个 ZIP 便于发送", "en": "Uses the category selected above and packs it into one ZIP for sharing"},
+    "v2.share_title": {"zh": "打包分享", "en": "Pack files into a ZIP"},
+    "v2.share_hint": {"zh": "将把 {n} 个已整理文件打成一个 ZIP，便于发送。只读取归档副本，不改动源文件。", "en": "Will pack {n} organized file(s) into one ZIP for sharing. Only archive copies are read; source files are untouched."},
+    "v2.share_dest": {"zh": "保存位置", "en": "Save location"},
+    "v2.share_dest_ph": {"zh": "留空使用默认分享目录", "en": "Leave empty to use the default share folder"},
+    "v2.share_name": {"zh": "压缩包文件名", "en": "ZIP file name"},
+    "v2.share_name_ph": {"zh": "留空自动生成", "en": "Leave empty to auto-generate"},
+    "v2.share_pwd": {"zh": "解压密码（可选）", "en": "Password (optional)"},
+    "v2.share_pwd_ph": {"zh": "留空不加密", "en": "Leave empty for no encryption"},
+    "v2.share_pwd_tip": {"zh": "加密包需要可选组件 pyzipper；未安装时会自动生成无密码 ZIP 并提示。", "en": "Password protection needs the optional pyzipper package; without it an unencrypted ZIP is created with a notice."},
+    "v2.share_pv": {"zh": "将打包 {n} 个文件", "en": "Will pack {n} file(s)"},
+    "v2.share_start": {"zh": "开始打包", "en": "Create ZIP"},
+    "v2.share_done": {"zh": "已打包 {n} 个文件", "en": "Packed {n} file(s)"},
+    "v2.share_nopwd": {"zh": "未安装加密组件，已生成无密码 ZIP", "en": "Encryption unavailable; created an unencrypted ZIP"},
+    "v2.share_locate_q": {"zh": "打包完成，是否打开所在文件夹？", "en": "ZIP created. Open its folder?"},
+    "v2.share_empty_cat": {"zh": "该分类没有可打包的已整理文件", "en": "No organized files in this category to pack"},
     "v2.tab_rules": {"zh": "归档规则", "en": "Rules"},
     "v2.rule_intro": {"zh": "按发送人 / 群名、文件类型、时间条件把微信接收文件归档到指定子目录；只复制副本，不改动源文件。勾选「扫描后自动执行」的规则会在扫描完成后自动运行。", "en": "Archive received WeChat files into subfolders by sender/group, file type and date. Only copies are made; source files stay untouched. Rules marked Auto run after each scan."},
     "v2.rule_dest": {"zh": "归档位置", "en": "Archive location"},
@@ -4242,6 +4392,14 @@ class Handler(BaseHTTPRequestHandler):
                 paths, dest=str(data.get("dest", "") or ""),
                 template=str(data.get("template", "") or ""),
                 keep_rel=bool(data.get("keep_rel", False))))
+        if path == "/api/share/zip":
+            paths = [p for p in (data.get("paths") or []) if isinstance(p, str)][:500]
+            return self.send_json(share_zip(
+                paths, dest=str(data.get("dest", "") or ""),
+                name=str(data.get("name", "") or ""),
+                template=str(data.get("template", "") or ""),
+                keep_rel=bool(data.get("keep_rel", False)),
+                password=str(data.get("password", "") or "")))
         if path == "/api/rules/preview":
             return self.send_json(rule_preview(rule=data))
         if path == "/api/rules/save":

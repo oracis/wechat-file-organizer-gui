@@ -1,0 +1,133 @@
+# -*- coding: utf-8 -*-
+"""v2.8 打包分享：把一组已整理文件的副本打成单个 ZIP，便于发送。
+
+设计原则：
+  - 纯标准库；密码保护是可选增强（pyzipper / AES），装不上自动降级为普通 ZIP；
+  - 纯写包模块，不反向 import wechat_manager，路径安全由调用方负责；
+  - 绝不修改或移动源文件；组内同名文件自动加 (1)/(2) 序号；
+  - 文件名统一清洗，杜绝 zip slip（写入归档名不含路径穿越与非法字符）。
+"""
+import os
+import re
+import zipfile
+
+try:
+    import pyzipper as _pyzipper  # 可选：AES 加密 ZIP
+except Exception:  # pragma: no cover - 取决于运行环境是否安装
+    _pyzipper = None
+
+
+def pyzipper_module():
+    """返回可用的 pyzipper 模块；未安装返回 None。"""
+    return _pyzipper
+
+
+def _resolve_zipper(explicit):
+    """explicit=False 可强制禁用加密分支（测试用）；None 表示自动探测。"""
+    if explicit is False:
+        return None
+    if explicit is not None:
+        return explicit
+    return _pyzipper
+
+
+def safe_arcname(name, rel="", used=None):
+    """生成安全的 ZIP 内路径；同名自动加 (n) 序号。
+
+    rel 为可选的归档内相对目录（保留分类结构时传入），只接受安全路径段，
+    '.' / '..' 与含非法字符的段一律丢弃，避免压缩包解压时路径穿越。
+    """
+    used = used if used is not None else set()
+    raw = str(name or "").replace("\\", "/").split("/")[-1]
+    raw = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", raw).strip(" .") or "file"
+    parts = []
+    for seg in str(rel or "").replace("\\", "/").split("/"):
+        seg = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", seg).strip(" .")
+        if seg and seg not in (".", ".."):
+            parts.append(seg)
+    prefix = "/".join(parts)
+    stem, ext = os.path.splitext(raw)
+
+    def candidate(suffix=""):
+        return (prefix + "/" if prefix else "") + stem + suffix + ext
+
+    arc = candidate()
+    i = 1
+    while arc.lower() in used:
+        arc = candidate(" (%d)" % i)
+        i += 1
+    used.add(arc.lower())
+    return arc
+
+
+def build_zip(paths, out_path, names=None, rels=None, password="", zipper=None):
+    """把文件列表写入一个 ZIP。
+
+    paths    : 源文件路径列表（只读，不会被修改）
+    out_path : 输出 ZIP 的完整路径
+    names    : 可选，与 paths 等长的 ZIP 内文件名（默认取 basename）
+    rels     : 可选，与 paths 等长的相对目录（保留结构时传入）
+    password : 非空时尝试 AES 加密；pyzipper 不可用则降级为无密码 ZIP
+    zipper   : 可选，注入 pyzipper 兼容模块；False 强制视为未安装
+
+    返回 dict：ok / path / name / n / bytes / files / failed / encrypted /
+    warning / warning_code。失败的文件逐条记入 failed，不影响其余文件入包。
+    """
+    out_path = os.path.abspath(out_path)
+    parent = os.path.dirname(out_path)
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except Exception as e:
+            return {"ok": False, "error": str(e), "path": out_path, "n": 0,
+                    "bytes": 0, "files": [], "failed": [], "encrypted": False,
+                    "warning": "", "warning_code": ""}
+
+    module = _resolve_zipper(zipper)
+    use_aes = bool(password) and module is not None and hasattr(module, "AESZipFile")
+    warning = ""
+    warning_code = ""
+    if password and not use_aes:
+        warning_code = "need_pyzipper"
+        warning = "pyzipper is not installed: created an unencrypted ZIP."
+
+    cls = module.AESZipFile if use_aes else zipfile.ZipFile
+    kwargs = {"compression": (getattr(module, "ZIP_DEFLATED", zipfile.ZIP_DEFLATED)
+                              if use_aes else zipfile.ZIP_DEFLATED)}
+    if use_aes:
+        kwargs["encryption"] = getattr(module, "WZ_AES", 99)
+    try:
+        zf = cls(out_path, "w", **kwargs)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "path": out_path, "n": 0,
+                "bytes": 0, "files": [], "failed": [], "encrypted": False,
+                "warning": warning, "warning_code": warning_code}
+
+    saved, failed, used = [], [], set()
+    try:
+        if use_aes:
+            zf.setpassword(str(password).encode("utf-8"))
+        for i, p in enumerate(paths or []):
+            try:
+                if not isinstance(p, str) or not os.path.isfile(p):
+                    continue
+                name = (names[i] if isinstance(names, (list, tuple)) and i < len(names)
+                        else os.path.basename(p))
+                rel = (rels[i] if isinstance(rels, (list, tuple)) and i < len(rels) else "")
+                arc = safe_arcname(name, rel, used)
+                zf.write(p, arc)
+                saved.append({"path": os.path.abspath(p), "arc": arc,
+                              "size": os.path.getsize(p)})
+            except Exception as e:
+                failed.append({"path": p, "error": str(e)})
+    finally:
+        try:
+            zf.close()
+        except Exception:
+            pass
+
+    return {"ok": bool(saved) and not failed, "path": out_path,
+            "name": os.path.basename(out_path), "n": len(saved),
+            "bytes": sum(x["size"] for x in saved), "files": saved,
+            "failed": failed, "encrypted": bool(use_aes),
+            "warning": warning, "warning_code": warning_code}
