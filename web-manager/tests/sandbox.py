@@ -31,6 +31,7 @@ import wechat_manager as m  # noqa: E402
 PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
+    "VAULT_DIR",
 )
 
 # 导入时的初始任务状态，用于每个用例前重置
@@ -100,6 +101,7 @@ class Sandbox:
             "EVENTS_PATH": os.path.join(self.state, "events.jsonl"),
             "SENDERS_PATH": os.path.join(self.state, "senders.json"),
             "INDEX_PATH": os.path.join(self.state, "index.json"),
+            "VAULT_DIR": os.path.join(self.state, "vault"),
         }
         for name, value in mapping.items():
             self._attr_backup[name] = getattr(m, name)
@@ -122,6 +124,9 @@ class Sandbox:
         os.startfile = self._fake_startfile
 
         i18n.set_lang("zh")
+        # v2.6：清空保险箱会话缓存，确保解锁密钥不跨用例残留
+        m._VAULT_SESSION["root"] = None
+        m._VAULT_SESSION["obj"] = None
         self.reset_tasks()
         return self
 
@@ -277,6 +282,8 @@ class Sandbox:
             m.SENDERS.clear()
             m.SENDERS.update(self._senders_backup)
             m.RULES[:] = self._rules_backup
+            m._VAULT_SESSION["root"] = None
+            m._VAULT_SESSION["obj"] = None
             self.reset_tasks()
             i18n.set_lang(self._lang_backup)
             shutil.rmtree(self.tmp, ignore_errors=True)

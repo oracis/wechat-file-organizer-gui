@@ -32,6 +32,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 from datetime import datetime
 
 import i18n  # 与 GUI 共用同一套语言包（zh / en）
+import vault  # v2.6 加密保险箱：PBKDF2 + ChaCha20 + HMAC（零依赖）
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -49,6 +50,18 @@ BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "
 BACKUP_INDEX_LOCK = threading.Lock()
 # 自动归档规则（P2）：规则配置本地持久化，命中后复制源文件到归档子目录
 RULES_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "rules.json")
+# v2.6 加密保险箱：清单与密文存此目录；密钥仅内存驻留，不落盘
+VAULT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "vault")
+_VAULT_SESSION = {"root": None, "obj": None}   # 按 VAULT_DIR 缓存会话，沙箱改路径后自动重建
+
+
+def _vault():
+    """返回与当前 VAULT_DIR 绑定的 Vault 会话（解锁密钥仅存内存）。"""
+    if _VAULT_SESSION["obj"] is None or _VAULT_SESSION["root"] != VAULT_DIR:
+        _VAULT_SESSION["root"] = VAULT_DIR
+        _VAULT_SESSION["obj"] = vault.Vault(VAULT_DIR)
+    return _VAULT_SESSION["obj"]
+
 # 扫描任务：后台线程写，UI 轮询读。所有字段访问持 SCAN_LOCK。
 SCAN = {"running": False, "paused": False, "cancelled": False,
         "phase": "idle", "done": 0, "total": 0, "message": "",
@@ -1829,6 +1842,15 @@ def is_safe_preview(path):
     return any(ap.lower().startswith(b.lower() + os.sep) for b in bases)
 
 
+def _in_archive(path):
+    """保险箱只接受归档目录内的副本：源目录文件不加密、不移动。"""
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return False
+    ap = os.path.abspath(path)
+    base = os.path.abspath(dest_dir())
+    return ap.lower().startswith(base.lower() + os.sep)
+
+
 # ---------------- HTML ----------------
 HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -2048,6 +2070,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
     <div class="tab" data-t="e" data-i18n="v2.tab_content">内容检索</div>
     <div class="tab" data-t="f" data-i18n="v2.tab_backup">备份</div>
     <div class="tab" data-t="g" data-i18n="v2.tab_rules">归档规则</div>
+    <div class="tab" data-t="h" data-i18n="v2.tab_vault">加密保险箱</div>
   </div>
 <div class="pane on" id="pa">
 <div class="tools">
@@ -2209,6 +2232,28 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </div>
   <div class="tw"><table><thead><tr><th data-i18n="v2.rule_name">规则名称</th><th data-i18n="v2.rule_cond">条件</th><th data-i18n="v2.rule_target">目标子目录</th><th data-i18n="v2.rule_auto">扫描后自动</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="rulelist"></tbody></table></div>
   <div class="empty" id="ruleempty" data-i18n="v2.rule_empty">暂无规则，点「新建规则」开始配置</div>
+</div>
+
+<div class="pane" id="ph">
+  <div class="hint" data-i18n="v2.vault_intro">用密码把敏感文件加密存到本地保险箱。</div>
+  <div class="cfg">
+    <div class="cfg-row">
+      <label data-i18n="v2.vault_status">状态</label>
+      <span id="vstat" class="mut">—</span>
+    </div>
+    <div class="cfg-row" id="vaultauth">
+      <input id="vpwd" type="password" data-i18n-ph="v2.vault_pwd_ph" placeholder="至少 6 个字符" autocomplete="off" style="width:200px">
+      <button class="primary" id="vinit" data-i18n="v2.vault_init">创建保险箱</button>
+      <button class="primary" id="vunlock" data-i18n="v2.vault_unlock" style="display:none">解锁</button>
+      <button id="vlock" data-i18n="v2.vault_lock" style="display:none">锁定</button>
+    </div>
+    <div class="cfg-row" id="vaultaddrow" style="display:none">
+      <button id="vaddsel" data-i18n="v2.vault_add_sel">加入选中文件</button>
+      <span class="mut" data-i18n="v2.vault_add">在「已整理文件」页选择后加入</span>
+    </div>
+  </div>
+  <div class="tw"><table><thead><tr><th data-i18n="v2.vault_added">加入时间</th><th data-i18n="col.name">文件名</th><th data-i18n="col.size">大小</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="vlist"></tbody></table></div>
+  <div class="empty" id="vempty" data-i18n="v2.vault_empty">保险箱为空，或尚未解锁</div>
 </div>
 </main>
 
@@ -2550,6 +2595,7 @@ document.querySelectorAll('.tab').forEach(function(t){t.onclick=function(){
   // 切换 Tab 时按需加载数据，避免进入回收站/空间分析时还是空白
   if(t.dataset.t==='c'&&typeof loadDash==='function')loadDash();
   if(t.dataset.t==='d'&&typeof loadTrash==='function')loadTrash();
+  if(t.dataset.t==='h'&&typeof loadVault==='function')loadVault();
 }});
 document.querySelectorAll('.qbox').forEach(function(b){b.onclick=function(){
   document.querySelectorAll('.qbox').forEach(function(x){x.classList.remove('active')});b.classList.add('active');
@@ -3306,6 +3352,67 @@ function setAsideCollapsed(v){
   document.querySelector('.sym-expand').onclick=function(){setAsideCollapsed(false)};
 })();
 mrInit();
+// ---- v2.6 加密保险箱 ----
+var VAULT=null;
+function renderVault(){
+  var unlocked=VAULT&&VAULT.unlocked;
+  var init=document.getElementById('vinit'),unlock=document.getElementById('vunlock'),
+      lock=document.getElementById('vlock'),addrow=document.getElementById('vaultaddrow'),
+      pwd=document.getElementById('vpwd');
+  var st=document.getElementById('vstat');
+  if(!VAULT||!VAULT.exists){st.textContent=T('v2.vault_uninitialized');init.style.display='';unlock.style.display='none';lock.style.display='none';addrow.style.display='none'}
+  else if(unlocked){st.textContent=T('v2.vault_unlocked')+' · '+T('v2.vault_count',{n:VAULT.count});init.style.display='none';unlock.style.display='none';lock.style.display='';addrow.style.display='';pwd.value=''}
+  else{st.textContent=T('v2.vault_locked');init.style.display='none';unlock.style.display='';lock.style.display='none';addrow.style.display='none'}
+  var items=(VAULT&&VAULT.items)||[];
+  document.getElementById('vlist').innerHTML=items.map(function(x,i){
+    return '<tr><td class="mut">'+esc(x.added)+'</td><td class="name" title="'+esc(x.origin||'')+'">'+esc(x.name)+'</td><td class="mut num">'+fmt(x.size)+'</td><td>'+
+      '<button data-vo="'+i+'">'+esc(T('v2.vault_open'))+'</button> '+
+      '<button data-ve="'+i+'">'+esc(T('v2.vault_export'))+'</button> '+
+      '<button data-vd="'+i+'">'+esc(T('v2.vault_delete'))+'</button></td></tr>'
+  }).join('');
+  document.getElementById('vempty').style.display=items.length?'none':'block';
+}
+function loadVault(){api('/api/vault/status',function(s){
+  VAULT=s;
+  if(s.unlocked){api('/api/vault/list',function(d){VAULT.items=d.items||[];renderVault()})}
+  else{VAULT.items=[];renderVault()}
+})}
+document.getElementById('vinit').onclick=function(){
+  var p=document.getElementById('vpwd').value;
+  if(p.length<6){toast(T('v2.vault_weak'));return}
+  post('/api/vault/init',{password:p},function(d){if(d.ok){toast(T('v2.vault_init_ok'));loadVault()}else toast(d.error||T('web.err_fail'))});
+};
+document.getElementById('vunlock').onclick=function(){
+  var p=document.getElementById('vpwd').value;
+  post('/api/vault/unlock',{password:p},function(d){if(d.ok){toast(T('v2.vault_unlock_ok',{n:d.count}));loadVault()}else toast(d.error||T('web.err_fail'))});
+};
+document.getElementById('vlock').onclick=function(){
+  post('/api/vault/lock',{},function(d){if(d.ok){toast(T('v2.vault_lock_ok'));loadVault()}});
+};
+document.getElementById('vaddsel').onclick=function(){
+  var paths=Array.from(SEL);
+  if(!paths.length){toast(T('web.toast_no_sel'));return}
+  post('/api/vault/add',{paths:paths},function(d){
+    if(d.ok){toast(T('v2.vault_added_n',{n:d.n}));SEL.clear();loadVault();renderA()}
+    else toast(d.error||T('web.err_fail'));
+  });
+};
+document.getElementById('vlist').addEventListener('click',function(e){
+  var items=(VAULT&&VAULT.items)||[];
+  var o=e.target.getAttribute('data-vo'),x=e.target.getAttribute('data-ve'),dl=e.target.getAttribute('data-vd');
+  if(o!==null&&o!==undefined){post('/api/vault/open',{id:items[+o].id},function(d){if(!d.ok)toast(d.error||T('web.err_open'))});return}
+  if(x!==null&&x!==undefined){
+    var dest=prompt(T('v2.vault_select_dest'),'');
+    if(!dest)return;
+    post('/api/vault/export',{id:items[+x].id,dest:dest},function(d){if(d.ok)toast(d.path);else toast(d.error||T('web.err_fail'))});
+    return;
+  }
+  if(dl!==null&&dl!==undefined){
+    var it=items[+dl];
+    if(!confirm(T('v2.vault_delete_confirm',{name:it.name})))return;
+    post('/api/vault/delete',{id:it.id},function(d){if(d.ok)loadVault();else toast(d.error||T('web.err_fail'))});
+  }
+});
 applyI18n();
 loadA();
 loadSources();
@@ -3314,8 +3421,9 @@ loadTags();
 loadIndexStatus();
 loadBackup();
 loadRules();
+loadVault();
 document.getElementById('bakdest').textContent=BACKUPROOT;
-// 支持 #a~#g 直接打开对应标签页
+// 支持 #a~#h 直接打开对应标签页
 (function(){var h=location.hash.replace('#','');if(h){var t=document.querySelector('.tab[data-t='+h+']');if(t)t.click()}})();
 </script></body></html>"""
 
@@ -3571,6 +3679,34 @@ V2_STRINGS = {
     "v2.rule_partial": {"zh": "已归档 {n} 个文件，{f} 个失败", "en": "Archived {n} file(s), {f} failed"},
     "v2.rule_delete_confirm": {"zh": "删除这条规则？已归档的文件不受影响。", "en": "Delete this rule? Already archived files are not affected."},
     "v2.rule_deleted": {"zh": "规则已删除", "en": "Rule deleted"},
+    # ---- v2.6 加密保险箱 ----
+    "v2.tab_vault": {"zh": "加密保险箱", "en": "Secure Vault"},
+    "v2.vault_intro": {"zh": "用密码把敏感文件加密存到本地保险箱。密码不落盘，密钥仅驻留内存；锁定后磁盘上无明文文件名。只处理归档副本，不改动源文件。", "en": "Encrypt sensitive files into a local vault with a password. The password is never stored and the key lives only in memory; when locked, no plaintext filenames remain on disk. Only archive copies are used; source files are untouched."},
+    "v2.vault_status": {"zh": "状态", "en": "Status"},
+    "v2.vault_uninitialized": {"zh": "未创建 · 请设置密码", "en": "Not created · set a password"},
+    "v2.vault_locked": {"zh": "已锁定", "en": "Locked"},
+    "v2.vault_unlocked": {"zh": "已解锁", "en": "Unlocked"},
+    "v2.vault_count": {"zh": "共 {n} 个文件", "en": "{n} file(s)"},
+    "v2.vault_pwd": {"zh": "密码", "en": "Password"},
+    "v2.vault_pwd_ph": {"zh": "至少 6 个字符", "en": "At least 6 characters"},
+    "v2.vault_init": {"zh": "创建保险箱", "en": "Create vault"},
+    "v2.vault_unlock": {"zh": "解锁", "en": "Unlock"},
+    "v2.vault_lock": {"zh": "锁定", "en": "Lock"},
+    "v2.vault_add": {"zh": "从已整理文件勾选后加入保险箱（在「已整理文件」页选择）", "en": "Select files on the Organized tab, then add them to the vault"},
+    "v2.vault_add_sel": {"zh": "加入选中文件", "en": "Add selected files"},
+    "v2.vault_only_archive": {"zh": "只能把归档目录内的文件加入保险箱，源目录文件不可加密", "en": "Only files inside the archive folder can be added; source files cannot be encrypted"},
+    "v2.vault_empty": {"zh": "保险箱为空，或尚未解锁", "en": "Vault is empty or still locked"},
+    "v2.vault_open": {"zh": "打开", "en": "Open"},
+    "v2.vault_export": {"zh": "导出到…", "en": "Export to…"},
+    "v2.vault_delete": {"zh": "删除", "en": "Delete"},
+    "v2.vault_added": {"zh": "加入时间", "en": "Added"},
+    "v2.vault_init_ok": {"zh": "保险箱已创建并解锁", "en": "Vault created and unlocked"},
+    "v2.vault_unlock_ok": {"zh": "已解锁，共 {n} 个文件", "en": "Unlocked, {n} file(s)"},
+    "v2.vault_lock_ok": {"zh": "已锁定，密钥已从内存清除", "en": "Locked, key cleared from memory"},
+    "v2.vault_added_n": {"zh": "已加密加入 {n} 个文件", "en": "Encrypted and added {n} file(s)"},
+    "v2.vault_delete_confirm": {"zh": "从保险箱永久删除「{name}」？此操作不可恢复。", "en": "Permanently delete \"{name}\" from the vault? This cannot be undone."},
+    "v2.vault_select_dest": {"zh": "请选择导出目录（保险箱不会自动创建目录）", "en": "Choose an export folder (the vault will not create one)"},
+    "v2.vault_weak": {"zh": "密码至少 6 个字符", "en": "Password must be at least 6 characters"},
 }
 
 
@@ -3719,6 +3855,10 @@ class Handler(BaseHTTPRequestHandler):
                                    "reports": list_reports()})
         if path == "/api/backup/list":
             return self.send_json({"items": backup_list()})
+        if path == "/api/vault/status":
+            return self.send_json(_vault().status())
+        if path == "/api/vault/list":
+            return self.send_json(_vault().list())
         if path == "/api/rules/list":
             return self.send_json({"items": rules_list(), "dest": dest_dir()})
         if path == "/api/rules/preview":
@@ -4008,6 +4148,34 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/trash/purge":
             tids = [x for x in data.get("ids", []) if isinstance(x, str)]
             return self.send_json(app_trash_purge(tids))
+        # ---- v2.6 加密保险箱 ----
+        if path == "/api/vault/init":
+            return self.send_json(_vault().init(str(data.get("password", ""))))
+        if path == "/api/vault/unlock":
+            return self.send_json(_vault().unlock(str(data.get("password", ""))))
+        if path == "/api/vault/lock":
+            return self.send_json(_vault().lock())
+        if path == "/api/vault/add":
+            # 只允许归档目录内的副本进入保险箱，绝不碰微信源目录
+            paths = [p for p in data.get("paths", []) if isinstance(p, str)]
+            for p in paths:
+                if not _in_archive(p):
+                    return self.send_json({"ok": False,
+                                           "error": i18n.t("v2.vault_only_archive")})
+            return self.send_json(_vault().add(paths))
+        if path == "/api/vault/open":
+            res = _vault().open(str(data.get("id", "")))
+            if res.get("ok") and os.path.isfile(res.get("path", "")):
+                try:
+                    os.startfile(res["path"])
+                except Exception as e:
+                    return self.send_json({"ok": False, "error": str(e)})
+            return self.send_json(res)
+        if path == "/api/vault/export":
+            return self.send_json(_vault().export(str(data.get("id", "")),
+                                                  str(data.get("dest", ""))))
+        if path == "/api/vault/delete":
+            return self.send_json(_vault().delete(str(data.get("id", ""))))
         if path == "/api/apply":
             paths = [p for p in data.get("paths", []) if isinstance(p, str) and os.path.exists(p)]
             root = dest_dir()

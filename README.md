@@ -170,6 +170,7 @@ git push origin v1.17.0
 
 ## 更新历史
 
+- **v2.6.0**（Web 管理器）— **加密保险箱**：第 8 个页签，用密码把敏感文件加密存到本地。密码不落盘、密钥仅内存驻留、锁定即清除；清单整体加密。纯标准库 PBKDF2 + ChaCha20 + HMAC（Encrypt-then-MAC，零依赖），经 RFC 8439 官方向量验证。只处理归档副本，不碰微信源文件。
 - **v1.17.0** — **多语言（简体中文 / English）**：界面、日志、弹窗、输出目录名（如 `Documents/`、`Pictures/`）与整理清单 CSV 文件名全部走语言包。顶部蓝色横幅新增语言下拉，**切换后立即重建界面（无需重启）**；首次启动按系统语言自动选择，之后记住用户选择（写入 `~/.wechat_file_organizer_config.json`）。**内部标识 ASCII 化**——类别（documents/images/archives/videos/audio/others/encrypted）、整理方式（type/month/year/type-month/type-year/year-month/type-year-month）、时间范围、大小筛选统一用内部 key，配置文件中的旧中文值自动迁移；同步更新字体（中文 YaHei / 英文 Segoe UI）与三种回收站名称（回收站/Trash）。
 - **v1.16.0** — **新增 macOS 支持**：自动探测新版 Mac 微信沙盒目录（`~/Library/Containers/com.tencent.xinWeChat/...`），按 `MessageTemp/<会话>/File|Image|Video|Audio` 结构收集接收文件，多版本/多账号合并扫描同样生效；发版新增**未签名的 .pkg 安装包与 .zip**（Apple Silicon arm64，CI 自动构建）。**安全加固**：非 Windows 平台删除原文件不再静默降级为永久删除——macOS 走 Finder 移入废纸篓（可恢复），Linux 明确跳过；Windows 侧删除失败只报错、绝不误删。
 - **v1.15.0** — 新增「**多微信账号合并扫描**」：自动探测电脑上所有微信文件根目录（新版 `xwechat_files` 与旧版 `WeChat Files` 可并存），一次性合并扫描并在顶部显示账号数量、文件清单多出「微信账号」列（单账号时自动隐藏），整理清单.csv 也记录来源账号。新增「**图片内嵌缩略图预览**」：单击图片即在文件清单下方显示缩略图（含原始尺寸/大小/修改时间，支持 jpg/png/gif/bmp/webp，带缓存），双击弹出适配屏幕的大图窗口，可一键用系统程序打开或打开所在文件夹。

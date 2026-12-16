@@ -28,7 +28,8 @@ class TestPageAndLang(HttpCase):
         for ph in ("__DESTJS__", "__BACKUPROOTJS__", "__I18NJS__", "__LANGJS__", "__DEST__", "__CSRFJS__"):
             self.assertFalse(ph in html, "占位符未替换：" + ph)
         self.assertIn('data-t="g"', html)
-        self.assertEqual(html.count('data-t="'), 7)
+        self.assertIn('data-t="h"', html)
+        self.assertEqual(html.count('data-t="'), 8)
         self.assertTrue("var I18N=" in html, "缺少 I18N 注入")
         self.assertTrue("BACKUPROOT=" in html, "缺少 BACKUPROOT 注入")
         self.assertTrue("charset" in html.lower())

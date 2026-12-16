@@ -27,7 +27,7 @@ class TestHtmlStructure(unittest.TestCase):
     def test_tabs_and_panes_match(self):
         tabs = re.findall(r'data-t="([a-z])"', HTML)
         panes = re.findall(r'class="pane[^"]*"\s+id="p([a-z])"', HTML)
-        self.assertEqual(tabs, ["a", "b", "c", "d", "e", "f", "g"])
+        self.assertEqual(tabs, ["a", "b", "c", "d", "e", "f", "g", "h"])
         self.assertEqual(panes, tabs)
         for t in tabs:
             self.assertIn('id="p%s"' % t, HTML)
