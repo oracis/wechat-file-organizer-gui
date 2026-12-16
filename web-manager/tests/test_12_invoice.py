@@ -109,6 +109,19 @@ class TestAnalyze(unittest.TestCase):
         val, _ = iv._extract_amount_lower(iv.normalize_text(t))
         self.assertEqual(val, 106.0)
 
+    def test_detail_tax_inclusive_label_does_not_beat_total(self):
+        # 明细行含「含税金额 / 含税价」且排在前面时，仍须取后面的价税合计
+        for label in ("含税金额", "含税价"):
+            with self.subTest(label=label):
+                t = ("电子发票（普通发票）\n"
+                     "*信息技术服务* %s ¥100.00\n"
+                     "价税合计（大写）壹佰零陆元整 （小写）¥106.00\n" % label)
+                r = iv.analyze(t, "发票.pdf")
+                self.assertEqual(r["amount"], 106.0)
+                self.assertEqual(r["amount_lower"], 106.0)
+                self.assertIs(r["amount_consistent"], True)
+                self.assertNotIn("amount_mismatch", r["warnings"])
+
     def test_low_quality_not_invoice(self):
         r = iv.analyze("收到一张发票 金额 300 元 日期 12/16/2026")
         self.assertFalse(r["is_invoice"])
