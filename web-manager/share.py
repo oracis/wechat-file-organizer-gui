@@ -2,7 +2,7 @@
 """v2.8 打包分享：把一组已整理文件的副本打成单个 ZIP，便于发送。
 
 设计原则：
-  - 纯标准库；密码保护是可选增强（pyzipper / AES），装不上自动降级为普通 ZIP；
+  - 纯标准库；密码保护依赖可选的 pyzipper（AES），缺失时直接失败，不产出明文 ZIP；
   - 纯写包模块，不反向 import wechat_manager，路径安全由调用方负责；
   - 绝不修改或移动源文件；组内同名文件自动加 (1)/(2) 序号；
   - 文件名统一清洗，杜绝 zip slip（写入归档名不含路径穿越与非法字符）。
@@ -67,13 +67,22 @@ def build_zip(paths, out_path, names=None, rels=None, password="", zipper=None):
     out_path : 输出 ZIP 的完整路径
     names    : 可选，与 paths 等长的 ZIP 内文件名（默认取 basename）
     rels     : 可选，与 paths 等长的相对目录（保留结构时传入）
-    password : 非空时尝试 AES 加密；pyzipper 不可用则降级为无密码 ZIP
+    password : 非空时必须生成 AES 加密包；pyzipper 不可用则直接失败，绝不产出明文 ZIP
     zipper   : 可选，注入 pyzipper 兼容模块；False 强制视为未安装
 
     返回 dict：ok / path / name / n / bytes / files / failed / encrypted /
     warning / warning_code。失败的文件逐条记入 failed，不影响其余文件入包。
     """
     out_path = os.path.abspath(out_path)
+    module = _resolve_zipper(zipper)
+    use_aes = bool(password) and module is not None and hasattr(module, "AESZipFile")
+    if password and not use_aes:
+        msg = ("pyzipper is required for password protection; "
+               "install pyzipper to create an encrypted ZIP.")
+        return {"ok": False, "error": msg, "path": out_path, "n": 0,
+                "bytes": 0, "files": [], "failed": [], "encrypted": False,
+                "warning": msg, "warning_code": "need_pyzipper"}
+
     parent = os.path.dirname(out_path)
     if parent:
         try:
@@ -82,14 +91,6 @@ def build_zip(paths, out_path, names=None, rels=None, password="", zipper=None):
             return {"ok": False, "error": str(e), "path": out_path, "n": 0,
                     "bytes": 0, "files": [], "failed": [], "encrypted": False,
                     "warning": "", "warning_code": ""}
-
-    module = _resolve_zipper(zipper)
-    use_aes = bool(password) and module is not None and hasattr(module, "AESZipFile")
-    warning = ""
-    warning_code = ""
-    if password and not use_aes:
-        warning_code = "need_pyzipper"
-        warning = "pyzipper is not installed: created an unencrypted ZIP."
 
     cls = module.AESZipFile if use_aes else zipfile.ZipFile
     kwargs = {"compression": (getattr(module, "ZIP_DEFLATED", zipfile.ZIP_DEFLATED)
@@ -101,7 +102,7 @@ def build_zip(paths, out_path, names=None, rels=None, password="", zipper=None):
     except Exception as e:
         return {"ok": False, "error": str(e), "path": out_path, "n": 0,
                 "bytes": 0, "files": [], "failed": [], "encrypted": False,
-                "warning": warning, "warning_code": warning_code}
+                "warning": "", "warning_code": ""}
 
     saved, failed, used = [], [], set()
     try:
@@ -130,4 +131,4 @@ def build_zip(paths, out_path, names=None, rels=None, password="", zipper=None):
             "name": os.path.basename(out_path), "n": len(saved),
             "bytes": sum(x["size"] for x in saved), "files": saved,
             "failed": failed, "encrypted": bool(use_aes),
-            "warning": warning, "warning_code": warning_code}
+            "warning": "", "warning_code": ""}

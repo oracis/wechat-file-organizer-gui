@@ -129,16 +129,27 @@ class TestBuildZip(unittest.TestCase):
             self.assertEqual(fake.passwords, [b"secret"])
             self.assertTrue(os.path.isfile(out))
 
-    def test_password_without_pyzipper_degrades(self):
+    def test_password_without_pyzipper_fails_without_writing_file(self):
         with Sandbox() as sb:
             a = sb.mkfile("a.pdf", b"CONFIDENTIAL", base=sb.tmp)
             out = os.path.join(sb.tmp, "plain.zip")
             r = sh.build_zip([a], out, password="secret", zipper=False)
+            self.assertFalse(r["ok"])
             self.assertFalse(r["encrypted"])
             self.assertEqual(r["warning_code"], "need_pyzipper")
-            self.assertTrue(r["warning"])
+            self.assertIn("pyzipper", r["error"])
+            self.assertFalse(os.path.exists(out), "缺依赖时绝不能留下明文包")
+
+    def test_no_password_without_pyzipper_still_works(self):
+        with Sandbox() as sb:
+            a = sb.mkfile("a.pdf", b"PLAIN-OK", base=sb.tmp)
+            out = os.path.join(sb.tmp, "plain.zip")
+            r = sh.build_zip([a], out, zipper=False)
+            self.assertTrue(r["ok"], r)
+            self.assertFalse(r["encrypted"])
+            self.assertEqual(r["warning_code"], "")
             with zipfile.ZipFile(out) as z:
-                self.assertEqual(z.read("a.pdf"), b"CONFIDENTIAL")
+                self.assertEqual(z.read("a.pdf"), b"PLAIN-OK")
 
 
 class TestRealPyzipper(unittest.TestCase):
@@ -269,13 +280,27 @@ class TestShareApi(unittest.TestCase):
         c.close()
         self.assertEqual(status, 403)
 
+    @unittest.skipUnless(sh.pyzipper_module() is not None, "pyzipper 未安装")
     def test_api_encrypted_response_flags(self):
         st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
                                                "password": "pwd"})
         self.assertEqual(st, 200)
         self.assertTrue(d["ok"])
-        self.assertIn("encrypted", d)
-        self.assertIn("warning_code", d)
+        self.assertTrue(d["encrypted"])
+        self.assertEqual(d["warning_code"], "")
+
+    def test_api_password_without_pyzipper_fails(self):
+        old = sh._pyzipper
+        try:
+            sh._pyzipper = None
+            st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
+                                                   "password": "pwd"})
+            self.assertEqual(st, 200)
+            self.assertFalse(d["ok"])
+            self.assertEqual(d["warning_code"], "need_pyzipper")
+            self.assertFalse(os.path.exists(d["path"]), "失败时不得留下明文包")
+        finally:
+            sh._pyzipper = old
 
 
 if __name__ == "__main__":

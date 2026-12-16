@@ -3192,11 +3192,9 @@ document.getElementById('sharego').onclick=function(){
     keep_rel:document.getElementById('sharerel').checked,
     password:document.getElementById('sharepwd').value},function(d){
     btn.disabled=false;
-    if(!d.ok){toast(d.error||T('web.err_fail'));return}
+    if(!d.ok){toast(d.warning_code==='need_pyzipper'?T('v2.share_nopwd'):(d.error||T('web.err_fail')));return}
     closeShareModal();
-    var msg=T('v2.share_done',{n:d.n});
-    if(d.warning_code==='need_pyzipper')msg+=' · '+T('v2.share_nopwd');
-    toast(msg);
+    toast(T('v2.share_done',{n:d.n}));
     if(confirm(T('v2.share_locate_q')))post('/api/reveal',{path:d.path},function(z){
       if(!z.ok)toast(z.error||T('web.err_locate'));
     });
@@ -3885,11 +3883,11 @@ V2_STRINGS = {
     "v2.share_name_ph": {"zh": "留空自动生成", "en": "Leave empty to auto-generate"},
     "v2.share_pwd": {"zh": "解压密码（可选）", "en": "Password (optional)"},
     "v2.share_pwd_ph": {"zh": "留空不加密", "en": "Leave empty for no encryption"},
-    "v2.share_pwd_tip": {"zh": "加密包需要可选组件 pyzipper；未安装时会自动生成无密码 ZIP 并提示。", "en": "Password protection needs the optional pyzipper package; without it an unencrypted ZIP is created with a notice."},
+    "v2.share_pwd_tip": {"zh": "加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。", "en": "Password protection needs pyzipper; encrypted ZIP creation is refused when it is missing, never downgraded to plaintext."},
     "v2.share_pv": {"zh": "将打包 {n} 个文件", "en": "Will pack {n} file(s)"},
     "v2.share_start": {"zh": "开始打包", "en": "Create ZIP"},
     "v2.share_done": {"zh": "已打包 {n} 个文件", "en": "Packed {n} file(s)"},
-    "v2.share_nopwd": {"zh": "未安装加密组件，已生成无密码 ZIP", "en": "Encryption unavailable; created an unencrypted ZIP"},
+    "v2.share_nopwd": {"zh": "未安装加密组件，无法生成加密包，请先安装 pyzipper", "en": "pyzipper is not installed; encrypted ZIP cannot be created"},
     "v2.share_locate_q": {"zh": "打包完成，是否打开所在文件夹？", "en": "ZIP created. Open its folder?"},
     "v2.share_empty_cat": {"zh": "该分类没有可打包的已整理文件", "en": "No organized files in this category to pack"},
     "v2.tab_rules": {"zh": "归档规则", "en": "Rules"},
