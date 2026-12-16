@@ -85,7 +85,7 @@ macOS 包（pkg/zip）**未做 Apple 签名与公证**（开发者证书 $99/年
 - **去重**：相同内容的文件只保留一份，重复项跳过并报告可节省空间。
 - **预览优先**：扫描只出报告，任何改动都要你点「一键归类」才发生。
 - **中文友好**：目录、文件名、统计全中文无乱码。
-- **零依赖**：只用 Python 标准库即可运行（图片缩略图预览需要 Pillow，**装不上也不影响主功能**，程序会自动降级为双击用系统程序打开）。打包后单 exe 即可运行。
+- **核心零依赖**：只用 Python 标准库即可运行（图片缩略图预览需要 Pillow，「打包分享」的 AES 加密包需要 pyzipper；两者**装不上也不影响主功能**，程序自动降级）。打包后单 exe 即可运行，Pillow 与 pyzipper 随包带上。
 
 ---
 
@@ -133,8 +133,8 @@ build.bat
 
 ```bat
 python -m venv build\venv
-build\venv\Scripts\python.exe -m pip install pyinstaller pillow
-build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --exclude-module numpy main.py
+build\venv\Scripts\python.exe -m pip install pyinstaller pillow pyzipper
+build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --hidden-import pyzipper --exclude-module numpy main.py
 ```
 
 > `--exclude-module numpy` 用于去掉 Pillow 间接带入的 numpy（本工具不用，可省约 12MB）。
@@ -146,8 +146,8 @@ build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer -
 **macOS 本地打包**（需真 Mac，PyInstaller 无法在 Windows 上交叉编译）：
 
 ```bash
-python3 -m pip install pyinstaller pillow
-pyinstaller --windowed --name WeChatFileOrganizer --exclude-module numpy main.py
+python3 -m pip install pyinstaller pillow pyzipper
+pyinstaller --windowed --name WeChatFileOrganizer --add-data "web-manager:web-manager" --hidden-import pyzipper --exclude-module numpy main.py
 # 产物 dist/WeChatFileOrganizer.app；如需安装包：
 pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
   --version 1.16.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
@@ -170,7 +170,7 @@ git push origin v1.17.0
 
 ## 更新历史
 
-- **v2.8.0**（Web 管理器）— **打包分享**：「备份」页和已整理文件工具栏新增「打包分享」，把一组文件（或整个分类）打成单个 ZIP 便于发送；可指定包名/位置、套用命名模板、保留分类子目录，生成后一键打开所在文件夹。密码加密为可选增强：装了 `pyzipper` 就生成 AES 加密包，没装自动降级为普通 ZIP 并提示——零依赖也能用。只打归档副本，绝不碰微信源文件；组内同名自动加序号，文件名清洗防路径穿越。
+- **v2.8.0**（Web 管理器）— **打包分享**：「备份」页和已整理文件工具栏新增「打包分享」，把一组文件（或整个分类）打成单个 ZIP 便于发送；可指定包名/位置、套用命名模板、保留分类子目录，生成后一键打开所在文件夹。密码加密已随包启用：构建时安装并把 `pyzipper` 打进 exe，默认即可生成 AES 加密包；万一运行环境缺失则自动降级为普通 ZIP 并提示。只打归档副本，绝不碰微信源文件；组内同名自动加序号，文件名清洗防路径穿越。
 - **v2.7.0**（Web 管理器）— **发票识别与金额提取**：内容检索页新增发票识别区，扫描归档副本自动提取金额（小写+中文大写互校验）、开票日期、发票号码、购销方、发票类型，带置信度与「需人工核对」标记；建议归档到 财务/发票/YYYY-MM，可导出 CSV。纯标准库零依赖，只读副本不动源文件。
 - **v2.9.0**（桌面 v1.19.0）— **桌面桥接**：桌面顶部横幅与文档管理页侧栏新增「打开完整管理器」按钮，点一下即在浏览器打开随包的完整 Web 管理器，小白也能用到全文检索、加密保险箱、备份、空间分析等全部功能。单 exe 双入口实现（`--web-server` 在 GUI 依赖导入前分流 + 独立子进程 + `--add-data` 打包 web-manager），服务已在跑时不重复启动。
 - **v2.6.0**（Web 管理器）— **加密保险箱**：第 8 个页签，用密码把敏感文件加密存到本地。密码不落盘、密钥仅内存驻留、锁定即清除；清单整体加密。纯标准库 PBKDF2 + ChaCha20 + HMAC（Encrypt-then-MAC，零依赖），经 RFC 8439 官方向量验证。只处理归档副本，不碰微信源文件。

@@ -141,6 +141,33 @@ class TestBuildZip(unittest.TestCase):
                 self.assertEqual(z.read("a.pdf"), b"CONFIDENTIAL")
 
 
+class TestRealPyzipper(unittest.TestCase):
+    """装了 pyzipper 时验证真实 AES 包；零依赖环境下自动跳过。"""
+
+    @unittest.skipUnless(sh.pyzipper_module() is not None, "pyzipper 未安装")
+    def test_real_aes_zip_requires_correct_password(self):
+        import pyzipper
+        with Sandbox() as sb:
+            p = sb.mkfile("secret.pdf", b"TOP-SECRET", base=sb.tmp)
+            out = os.path.join(sb.tmp, "real-aes.zip")
+            r = sh.build_zip([p], out, password="123456")
+            self.assertTrue(r["encrypted"], r)
+            self.assertEqual(r["warning_code"], "")
+
+            with pyzipper.AESZipFile(out) as z:
+                z.setpassword(b"123456")
+                self.assertEqual(z.read("secret.pdf"), b"TOP-SECRET")
+
+            with pyzipper.AESZipFile(out) as z:
+                z.setpassword(b"wrong-password")
+                with self.assertRaises(RuntimeError):
+                    z.read("secret.pdf")
+
+            with self.assertRaises(RuntimeError):
+                with zipfile.ZipFile(out) as z:
+                    z.read("secret.pdf")
+
+
 class TestShareZipBackend(unittest.TestCase):
     def test_default_dir_and_auto_name(self):
         with Sandbox() as sb:
