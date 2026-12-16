@@ -33,6 +33,7 @@ from datetime import datetime
 
 import i18n  # 与 GUI 共用同一套语言包（zh / en）
 import vault  # v2.6 加密保险箱：PBKDF2 + ChaCha20 + HMAC（零依赖）
+import invoice  # v2.7 发票识别与金额提取（纯标准库）
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -53,6 +54,10 @@ RULES_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "ru
 # v2.6 加密保险箱：清单与密文存此目录；密钥仅内存驻留，不落盘
 VAULT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "vault")
 _VAULT_SESSION = {"root": None, "obj": None}   # 按 VAULT_DIR 缓存会话，沙箱改路径后自动重建
+# v2.7 发票识别结果持久化（只读扫描归档副本，不动源文件）
+INVOICE_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "invoices.json")
+INVOICE_LOCK = threading.Lock()
+INVOICE_FILE_LOCK = threading.Lock()
 
 
 def _vault():
@@ -947,6 +952,56 @@ def search_content(q, limit=200):
                     "sender": sender_of(ap, name)})
     out.sort(key=lambda x: -x["mtime"])
     return out[:limit]
+
+
+# ---------------- v2.7: 发票识别与金额提取 ----------------
+def load_invoices():
+    """读取已识别的发票结果。"""
+    try:
+        if os.path.isfile(INVOICE_PATH):
+            with open(INVOICE_PATH, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list):
+                return d
+    except Exception:
+        pass
+    return []
+
+
+def save_invoices(items):
+    try:
+        os.makedirs(os.path.dirname(INVOICE_PATH), exist_ok=True)
+        tmp = INVOICE_PATH + ".tmp"
+        with INVOICE_FILE_LOCK:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(items, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, INVOICE_PATH)
+        return True
+    except Exception:
+        return False
+
+
+def invoice_scan(limit=2000):
+    """扫描归档副本，识别发票并结构化金额，结果增量合并（按 path）。"""
+    files = dest_files()
+    paths = [f["path"] for f in files]
+    records = invoice.scan_files(paths, extract_content, limit=limit)
+    # 合并：以 path 为键，新结果覆盖旧结果；保留已消失文件的旧记录
+    with INVOICE_LOCK:
+        old = load_invoices()
+        by_path = {x.get("path"): x for x in old if isinstance(x, dict) and x.get("path")}
+        for r in records:
+            r["scanned_at"] = time.time()
+            by_path[r["path"]] = r
+        items = sorted(by_path.values(),
+                       key=lambda x: (-(x.get("amount") or 0), x.get("name") or ""))
+        save_invoices(items)
+    track_event("invoice_scan", files=len(paths), found=len(records))
+    return {"scanned": len(paths), "found": len(records), "items": items}
+
+
+def invoice_report_csv():
+    return invoice.to_csv(load_invoices())
 
 
 def to_recycle_bin(paths):
@@ -2194,6 +2249,16 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </div>
   <div class="tw"><table><thead><tr><th data-i18n="col.name">文件名</th><th data-i18n="v2.content_match">匹配片段</th><th data-i18n="v2.content_source">来源</th><th data-i18n="col.cat">分类</th><th data-i18n="col.size">大小</th><th data-i18n="web.col_mtime">修改时间</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="tc"></tbody></table></div>
   <div class="empty" id="ec" data-i18n="v2.content_empty">尚未建立索引，或没有匹配结果</div>
+  <h3 class="sech" data-i18n="v2.inv_title">发票识别（金额提取）</h3>
+  <div class="hint" data-i18n="v2.inv_hint">扫描归档副本，自动识别发票并提取金额、日期、发票号与购销方；只读取副本，不改动源文件。低置信度结果请人工核对。</div>
+  <div class="tools">
+    <button class="primary" id="invscan" data-i18n="v2.inv_scan">扫描发票</button>
+    <button id="invreport" data-i18n="v2.inv_report">导出 CSV</button>
+    <button id="invclear" data-i18n="v2.inv_clear">清空结果</button>
+    <span class="count" id="invcount"></span>
+  </div>
+  <div class="tw"><table><thead><tr><th data-i18n="col.name">文件名</th><th data-i18n="v2.inv_amount">金额</th><th data-i18n="v2.inv_date">开票日期</th><th data-i18n="v2.inv_number">发票号码</th><th data-i18n="v2.inv_seller">销售方</th><th data-i18n="v2.inv_type">类型</th><th data-i18n="v2.inv_conf">置信度</th><th data-i18n="v2.inv_suggest">建议归档</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="invtb"></tbody></table></div>
+  <div class="empty" id="invempty" data-i18n="v2.inv_empty">尚无识别结果，点「扫描发票」开始</div>
 </div>
 
 <div class="pane" id="pf">
@@ -2595,6 +2660,7 @@ document.querySelectorAll('.tab').forEach(function(t){t.onclick=function(){
   // 切换 Tab 时按需加载数据，避免进入回收站/空间分析时还是空白
   if(t.dataset.t==='c'&&typeof loadDash==='function')loadDash();
   if(t.dataset.t==='d'&&typeof loadTrash==='function')loadTrash();
+  if(t.dataset.t==='e'&&typeof loadInvoices==='function')loadInvoices();
   if(t.dataset.t==='h'&&typeof loadVault==='function')loadVault();
 }});
 document.querySelectorAll('.qbox').forEach(function(b){b.onclick=function(){
@@ -3413,6 +3479,46 @@ document.getElementById('vlist').addEventListener('click',function(e){
     post('/api/vault/delete',{id:it.id},function(d){if(d.ok)loadVault();else toast(d.error||T('web.err_fail'))});
   }
 });
+// ---- v2.7 发票识别（金额提取） ----
+var INVLIST=[];
+function renderInvoices(){
+  var tb=document.getElementById('invtb');
+  document.getElementById('invempty').style.display=INVLIST.length?'none':'';
+  document.getElementById('invcount').textContent=INVLIST.length?T('v2.inv_count',{n:INVLIST.length}):'';
+  tb.innerHTML=INVLIST.map(function(x){
+    var amt=(typeof x.amount==='number')?('¥'+x.amount.toFixed(2)):'';
+    var conf=(x.confidence||0);
+    var cc=conf>=80?'t-documents':(conf>=60?'t-images':'t-videos');
+    var review=x.needs_review?' <span class="tag t-videos">'+esc(T('v2.inv_review'))+'</span>':'';
+    return '<tr><td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td>'+
+      '<td class="num">'+esc(amt)+'</td>'+
+      '<td>'+esc(x.date||'')+'</td><td>'+esc(x.number||'')+'</td>'+
+      '<td title="'+esc(x.seller||'')+'">'+esc(x.seller||'')+'</td>'+
+      '<td>'+esc(x.type||'')+'</td>'+
+      '<td><span class="tag '+cc+'">'+conf+'</span>'+review+'</td>'+
+      '<td>'+esc(x.suggest_dir||'')+'</td>'+
+      '<td class="act"><button data-il="'+esc(x.path)+'">'+esc(T('v2.inv_located'))+'</button></td></tr>';
+  }).join('');
+}
+function loadInvoices(){api('/api/invoice/list',function(d){INVLIST=d.items||[];renderInvoices()})}
+document.getElementById('invscan').onclick=function(){
+  var b=this;b.disabled=true;b.textContent=T('v2.inv_scanning');
+  post('/api/invoice/scan',{},function(d){
+    b.disabled=false;b.textContent=T('v2.inv_scan');
+    if(!d.ok){toast(d.error||T('web.err_request'));return}
+    INVLIST=d.items||[];renderInvoices();
+    toast(T('v2.inv_scanned',{n:d.scanned,m:d.found}));track('invoice_scan',{n:d.found});
+  });
+};
+document.getElementById('invreport').onclick=function(){window.location.href='/api/invoice/report'};
+document.getElementById('invclear').onclick=function(){
+  if(!confirm(T('v2.inv_clear_confirm')))return;
+  post('/api/invoice/clear',{},function(d){if(d.ok){INVLIST=[];renderInvoices()}});
+};
+document.getElementById('invtb').onclick=function(e){
+  var l=e.target.closest('[data-il]');
+  if(l)post('/api/reveal',{path:l.dataset.il},function(z){if(!z.ok)toast(z.error||T('web.err_locate'))});
+};
 applyI18n();
 loadA();
 loadSources();
@@ -3422,6 +3528,7 @@ loadIndexStatus();
 loadBackup();
 loadRules();
 loadVault();
+loadInvoices();
 document.getElementById('bakdest').textContent=BACKUPROOT;
 // 支持 #a~#h 直接打开对应标签页
 (function(){var h=location.hash.replace('#','');if(h){var t=document.querySelector('.tab[data-t='+h+']');if(t)t.click()}})();
@@ -3707,6 +3814,26 @@ V2_STRINGS = {
     "v2.vault_delete_confirm": {"zh": "从保险箱永久删除「{name}」？此操作不可恢复。", "en": "Permanently delete \"{name}\" from the vault? This cannot be undone."},
     "v2.vault_select_dest": {"zh": "请选择导出目录（保险箱不会自动创建目录）", "en": "Choose an export folder (the vault will not create one)"},
     "v2.vault_weak": {"zh": "密码至少 6 个字符", "en": "Password must be at least 6 characters"},
+    # v2.7 发票识别
+    "v2.inv_title": {"zh": "发票识别（金额提取）", "en": "Invoice recognition (amount extraction)"},
+    "v2.inv_hint": {"zh": "扫描归档副本，自动识别发票并提取金额、日期、发票号与购销方；只读副本不动源文件。低置信度请人工核对。", "en": "Scan archived copies to detect invoices and extract amount, date, number and parties. Read-only; review low-confidence results."},
+    "v2.inv_scan": {"zh": "扫描发票", "en": "Scan invoices"},
+    "v2.inv_report": {"zh": "导出 CSV", "en": "Export CSV"},
+    "v2.inv_clear": {"zh": "清空结果", "en": "Clear results"},
+    "v2.inv_amount": {"zh": "金额", "en": "Amount"},
+    "v2.inv_date": {"zh": "开票日期", "en": "Date"},
+    "v2.inv_number": {"zh": "发票号码", "en": "Invoice no."},
+    "v2.inv_seller": {"zh": "销售方", "en": "Seller"},
+    "v2.inv_type": {"zh": "类型", "en": "Type"},
+    "v2.inv_conf": {"zh": "置信度", "en": "Confidence"},
+    "v2.inv_suggest": {"zh": "建议归档", "en": "Suggested folder"},
+    "v2.inv_empty": {"zh": "尚无识别结果，点「扫描发票」开始", "en": "No results yet. Click Scan invoices to start."},
+    "v2.inv_count": {"zh": "共 {n} 张发票", "en": "{n} invoice(s)"},
+    "v2.inv_review": {"zh": "需核对", "en": "Review"},
+    "v2.inv_located": {"zh": "定位", "en": "Locate"},
+    "v2.inv_scanning": {"zh": "正在扫描…", "en": "Scanning…"},
+    "v2.inv_scanned": {"zh": "已扫描 {n} 个文件，识别 {m} 张发票", "en": "Scanned {n} files, found {m} invoices"},
+    "v2.inv_clear_confirm": {"zh": "清空全部发票识别结果？", "en": "Clear all invoice recognition results?"},
 }
 
 
@@ -3859,6 +3986,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(_vault().status())
         if path == "/api/vault/list":
             return self.send_json(_vault().list())
+        if path == "/api/invoice/list":
+            return self.send_json({"items": load_invoices()})
+        if path == "/api/invoice/report":
+            data = invoice_report_csv().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             "attachment; filename*=UTF-8''invoices.csv")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/rules/list":
             return self.send_json({"items": rules_list(), "dest": dest_dir()})
         if path == "/api/rules/preview":
@@ -4176,6 +4316,14 @@ class Handler(BaseHTTPRequestHandler):
                                                   str(data.get("dest", ""))))
         if path == "/api/vault/delete":
             return self.send_json(_vault().delete(str(data.get("id", ""))))
+        if path == "/api/invoice/scan":
+            res = invoice_scan()
+            return self.send_json({"ok": True, "scanned": res["scanned"],
+                                   "found": res["found"], "items": res["items"]})
+        if path == "/api/invoice/clear":
+            with INVOICE_LOCK:
+                ok = save_invoices([])
+            return self.send_json({"ok": ok})
         if path == "/api/apply":
             paths = [p for p in data.get("paths", []) if isinstance(p, str) and os.path.exists(p)]
             root = dest_dir()
