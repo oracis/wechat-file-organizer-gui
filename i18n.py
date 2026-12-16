@@ -899,6 +899,23 @@ STRINGS = {
     "trash.still_exists": {
         "zh": "仍存在于磁盘 (rc=%r)", "en": "Still on disk (rc=%r)",
     },
+    # v2.9 桌面桥接
+    "btn.open_full": {
+        "zh": "打开完整管理器", "en": "Open full manager",
+    },
+    "btn.open_full_tip": {
+        "zh": "含全文检索、加密保险箱、备份、空间分析等全部功能（在浏览器中使用）",
+        "en": "Full features in your browser: search, vault, backup, space analysis & more",
+    },
+    "status.web_starting": {
+        "zh": "正在启动完整管理器…", "en": "Starting full manager…",
+    },
+    "status.web_ready": {
+        "zh": "完整管理器已就绪，已在浏览器中打开", "en": "Full manager ready, opened in browser",
+    },
+    "msg.web_fail": {
+        "zh": "无法启动完整管理器：%s", "en": "Failed to start full manager: %s",
+    },
 }
 
 

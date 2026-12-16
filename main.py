@@ -36,6 +36,10 @@
            已整理/待归类双页签、搜索筛选、列排序、分页（默认 30 条）、跨页多选批量打开/定位/复制/删除、
            扫描归类与归类目录迁移；操作按钮上移高亮、可点击元素手型光标；管理页支持中英双语，
            与向导共用语言包与配置。仓库同时附带 web-manager/（零依赖本地 Web 管理器）。
+- v1.19.0：桌面桥接——顶部横幅与管理页侧栏新增「打开完整管理器」按钮，一键启动
+           随包 Web 管理器（全文检索/加密保险箱/备份/空间分析/归档规则）并在浏览器打开。
+           单 exe 双入口：--web-server 参数在 GUI 依赖导入前分流，以独立子进程起 Web 服务；
+           web-manager/ 目录随 PyInstaller --add-data 打进 exe。
 """
 import os
 import re
@@ -50,11 +54,23 @@ import urllib.request
 from datetime import datetime
 
 import i18n
+import web_bridge
+
+# v2.9 单 exe 双入口：--web-server 由桥接子进程调用。必须在导入任何 GUI
+# 依赖（manager_ui / tkinter）之前分流——Web 服务是纯标准库，不该依赖 tkinter。
+if __name__ == "__main__" and "--web-server" in sys.argv:
+    try:
+        web_bridge.run_web_server()
+    except Exception as e:
+        sys.stderr.write("web server error: %r\n" % (e,))
+        sys.exit(1)
+    sys.exit(0)
+
 import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.18.0"
+APP_VERSION = "1.19.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
@@ -876,7 +892,8 @@ class OrganizerApp:
             recycle=lambda paths: send_to_recycle_bin(paths),
             open_path=open_in_system,
             reveal_path=reveal_in_system,
-            save_config=self._save_config)
+            save_config=self._save_config,
+            open_web=self.open_full_manager)
 
     def _manager_set_dest(self, new_path):
         """管理页迁移归类目录后，同步主程序设置并持久化。"""
@@ -965,6 +982,17 @@ class OrganizerApp:
         tk.Label(head_row, text=i18n.t("app_title"), bg="#1a73e8", fg="white",
                  font=i18n.ui_font(16, "bold"), anchor="w",
                  padx=16).pack(side="left", anchor="w", pady=(10, 2))
+        # v2.9 完整管理器入口（蓝色横幅上的白色高亮按钮）
+        self.full_btn = tk.Button(
+            head_row, text=i18n.t("btn.open_full"), command=self.open_full_manager,
+            bg="#ffffff", fg="#1a73e8", font=i18n.ui_font(10, "bold"),
+            relief="flat", bd=0, cursor="hand2", padx=12, pady=2,
+            activebackground="#e8f0fe", activeforeground="#1a73e8")
+        self.full_btn.pack(side="right", pady=(10, 2))
+        self.full_btn.bind("<Enter>",
+                           lambda e: self.status.set(i18n.t("btn.open_full_tip")))
+        self.full_btn.bind("<Leave>",
+                           lambda e: self.status.set(i18n.t("status.ready")))
         lang_box = tk.Frame(head_row, bg="#1a73e8")
         lang_box.pack(side="right", padx=14)
         tk.Label(lang_box, text=i18n.t("language") + ":", bg="#1a73e8",
@@ -2651,6 +2679,32 @@ class OrganizerApp:
         except Exception as e:
             self.log(i18n.t("log.open_dest_fail") + str(e))
 
+    # ---------- v2.9 完整管理器桥接 ----------
+    def open_full_manager(self):
+        """启动本地 Web 管理器并在浏览器打开全部 v2 功能（后台线程，不卡 GUI）。"""
+        self.status.set(i18n.t("status.web_starting"))
+
+        def _work():
+            ok, detail = web_bridge.open_full_manager()
+            # 回到主线程更新状态，避免跨线程操作 Tk 控件
+            def _done():
+                if ok:
+                    self.status.set(i18n.t("status.web_ready"))
+                    self.log(i18n.t("status.web_ready"))
+                else:
+                    self.status.set(i18n.t("status.web_starting"))
+                    msg = detail if isinstance(detail, str) else ""
+                    messagebox.showerror(
+                        i18n.t("err.title"),
+                        i18n.t("msg.web_fail") % msg)
+                    self.log(i18n.t("msg.web_fail") % msg)
+            try:
+                self.after(0, _done)
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
     # ---------- 更新检查 ----------
     @staticmethod
     def _parse_ver(s):
@@ -2710,4 +2764,5 @@ def main():
 
 
 if __name__ == "__main__":
+    # --web-server 分支已在文件顶部（GUI import 之前）拦截；这里仅桌面 GUI。
     main()

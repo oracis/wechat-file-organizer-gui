@@ -52,6 +52,7 @@ jobs:
         run: >
           pyinstaller --onefile --windowed --name WeChatFileOrganizer
           --distpath dist
+          --add-data "web-manager;web-manager"
           --exclude-module numpy
           --exclude-module PIL.ImageQt
           --exclude-module PIL.ImageShow
@@ -139,6 +140,7 @@ jobs:
         run: >
           pyinstaller --windowed --name WeChatFileOrganizer
           --distpath dist
+          --add-data "web-manager:web-manager"
           --exclude-module numpy
           --exclude-module PIL.ImageQt
           --exclude-module PIL.ImageShow

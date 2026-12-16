@@ -70,6 +70,7 @@ STRINGS = {
         "quad_all": "全", "quad_all_lbl": "全部",
         "quad_doc": "文档", "quad_audio": "音频", "quad_arch": "压缩包",
         "title": "文档管理",
+        "open_full": "打开完整管理器 →",
         "path_hint": "点击更改",
         "tab_a": "已整理文件", "tab_b": "待归类新文件",
         "search_ph": "搜索文件名 / 路径",
@@ -128,6 +129,7 @@ STRINGS = {
         "quad_all": "A", "quad_all_lbl": "All",
         "quad_doc": "Docs", "quad_audio": "Audio", "quad_arch": "Archives",
         "title": "Document manager",
+        "open_full": "Open full manager →",
         "path_hint": "click to change",
         "tab_a": "Organized files", "tab_b": "New files",
         "search_ph": "Search name / path",
@@ -339,11 +341,12 @@ class ManagerFrame(tk.Frame):
       open_path    callable(path)  复用主程序跨平台打开
       reveal_path  callable(path)  复用主程序跨平台定位
       save_config  callable()  迁移成功后让主程序重存配置
+      open_web     callable()  打开完整 Web 管理器（v2.9 桥接）
     """
 
     def __init__(self, parent, lang="zh", get_dest=None, set_dest=None,
                  recycle=None, open_path=None, reveal_path=None,
-                 save_config=None):
+                 save_config=None, open_web=None):
         super().__init__(parent, bg="#ffffff")
         self.lang = lang if lang in STRINGS else "zh"
         self.get_dest = get_dest or (lambda: "")
@@ -352,6 +355,7 @@ class ManagerFrame(tk.Frame):
         self.open_path = open_path or (lambda p: None)
         self.reveal_path = reveal_path or (lambda p: None)
         self.save_config = save_config or (lambda: None)
+        self.open_web = open_web or (lambda: None)
 
         self.AF = []          # 已整理文件
         self.BF = []          # 待归类文件
@@ -457,7 +461,15 @@ class ManagerFrame(tk.Frame):
 
         self.sym_foot = tk.Label(s, text="", bg=RED, fg="#ffffff",
                                  font=_font(10), anchor="w")
-        self.sym_foot.pack(anchor="w", padx=22, pady=(14, 20))
+        self.sym_foot.pack(anchor="w", padx=22, pady=(14, 8))
+
+        # v2.9：完整管理器入口（侧栏底部白色高亮按钮）
+        self.full_btn = tk.Button(
+            s, text=self.s("open_full"), command=self.open_web,
+            bg="#ffffff", fg=RED, font=_font(10, "bold"),
+            relief="flat", bd=0, cursor="hand2", padx=10, pady=4,
+            activebackground="#fff0f0", activeforeground=RED)
+        self.full_btn.pack(fill="x", padx=18, pady=(0, 18))
 
     def _build_main(self):
         m = self.main_area

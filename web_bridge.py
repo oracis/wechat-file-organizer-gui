@@ -1,0 +1,157 @@
+# -*- coding: utf-8 -*-
+"""桌面 GUI → Web 管理器桥接（v2.9，零第三方依赖）。
+
+设计要点
+--------
+1. 单 exe 双入口：主程序 main.py 带 ``--web-server`` 参数时进入 Web 服务模式；
+   正常启动则进入桌面 GUI。这样只需打包一个 exe。
+2. 独立子进程：桌面按钮点「打开完整管理器」时，以子进程方式再启动一个带
+   ``--web-server`` 参数的自身进程。必须用独立进程——根目录与 web-manager/
+   各有同名 ``i18n.py`` / ``vault.py``，同一进程里会互相污染 sys.modules。
+3. 资源定位：源码态 web-manager/ 就在 main.py 同级；打包态由 PyInstaller
+   ``--add-data`` 放进 sys._MEIPASS/web-manager/。
+4. 可测试：所有对外 I/O（HTTP 探测、起子进程、开浏览器）都提供注入点，
+   测试无需真实起服务或弹浏览器。
+"""
+import os
+import sys
+import json
+import time
+import subprocess
+
+HOST = "127.0.0.1"
+PORT = 8765
+WEB_ARG = "--web-server"
+
+
+def server_url():
+    return "http://%s:%d/" % (HOST, PORT)
+
+
+def is_frozen():
+    """是否运行在 PyInstaller 打包产物里。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def web_base_dir():
+    """返回 web-manager/ 目录绝对路径（源码态 / 打包态通吃）。"""
+    if is_frozen():
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return os.path.join(meipass, "web-manager")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "web-manager")
+
+
+def web_script():
+    return os.path.join(web_base_dir(), "wechat_manager.py")
+
+
+def main_script():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
+
+
+def probe(url=None, opener=None, timeout=0.8):
+    """探测 Web 服务是否健康在跑。返回 True/False。
+
+    GET /api/config 为只读端点，返回 JSON 且含 ``dest`` 字段即视为服务就绪。
+    """
+    url = url or (server_url() + "api/config")
+    import urllib.request
+    fn = opener or urllib.request.urlopen
+    resp = None
+    try:
+        resp = fn(url, timeout=timeout)
+        code = getattr(resp, "status", None)
+        if code is None and hasattr(resp, "getcode"):
+            code = resp.getcode()
+        if not code or int(code) != 200:
+            return False
+        raw = resp.read()
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        data = json.loads(raw)
+        return isinstance(data, dict) and "dest" in data
+    except Exception:
+        return False
+    finally:
+        if resp is not None and hasattr(resp, "close"):
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+
+def build_launch_cmd():
+    """构造启动 Web 服务子进程的 argv。"""
+    if is_frozen():
+        # 打包态：sys.executable 就是本 exe 自身
+        return [sys.executable, WEB_ARG]
+    return [sys.executable, main_script(), WEB_ARG]
+
+
+def _popen_kwargs():
+    kw = {"stdin": subprocess.DEVNULL,
+          "stdout": subprocess.DEVNULL,
+          "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flag:
+            kw["creationflags"] = flag
+    else:
+        kw["start_new_session"] = True
+    return kw
+
+
+def launch(opener=None, popen=None, wait=8.0, sleep=0.25, url=None):
+    """确保 Web 服务在跑。返回 (ok, detail)。
+
+    detail ∈ {"already", "started", "timeout", <error>}。
+    """
+    if probe(opener=opener, url=url):
+        return True, "already"
+
+    cmd = build_launch_cmd()
+    spawn = popen or subprocess.Popen
+    try:
+        spawn(cmd, **_popen_kwargs())
+    except Exception as e:
+        return False, str(e)
+
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        time.sleep(sleep)
+        if probe(opener=opener, url=url):
+            return True, "started"
+    return False, "timeout"
+
+
+def open_full_manager(opener=None, popen=None, browser=None, url=None,
+                      wait=8.0, sleep=0.0):
+    """GUI 按钮入口：确保服务运行并打开浏览器。返回 (ok, detail)。
+
+    Web 服务自身启动时会开一次浏览器；只有探测到"服务本就在跑"时才由这里
+    补开，避免重复开标签页。``sleep`` 供测试加速。
+    """
+    ok, detail = launch(opener=opener, popen=popen, wait=wait,
+                        sleep=sleep, url=url)
+    if ok and detail == "already":
+        (browser or __import__("webbrowser").open)(url or server_url())
+    return ok, detail
+
+
+def run_web_server():
+    """``--web-server`` 分支调用：加载 web-manager 并启动其 HTTP 服务。
+
+    在独立子进程里执行，先把 web-manager/ 置顶 sys.path，并清掉主程序已
+    import 的同名模块，确保加载到 web-manager 自家的 i18n.py / vault.py。
+    """
+    import runpy
+    wd = web_base_dir()
+    if wd not in sys.path:
+        sys.path.insert(0, wd)
+    for name in ("i18n", "vault", "wechat_manager", "content_index"):
+        sys.modules.pop(name, None)
+    script = web_script()
+    if not os.path.isfile(script):
+        raise FileNotFoundError(script)
+    runpy.run_path(script, run_name="__main__")

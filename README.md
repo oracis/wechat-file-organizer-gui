@@ -170,6 +170,7 @@ git push origin v1.17.0
 
 ## 更新历史
 
+- **v2.9.0**（桌面 v1.19.0）— **桌面桥接**：桌面顶部横幅与文档管理页侧栏新增「打开完整管理器」按钮，点一下即在浏览器打开随包的完整 Web 管理器，小白也能用到全文检索、加密保险箱、备份、空间分析等全部功能。单 exe 双入口实现（`--web-server` 在 GUI 依赖导入前分流 + 独立子进程 + `--add-data` 打包 web-manager），服务已在跑时不重复启动。
 - **v2.6.0**（Web 管理器）— **加密保险箱**：第 8 个页签，用密码把敏感文件加密存到本地。密码不落盘、密钥仅内存驻留、锁定即清除；清单整体加密。纯标准库 PBKDF2 + ChaCha20 + HMAC（Encrypt-then-MAC，零依赖），经 RFC 8439 官方向量验证。只处理归档副本，不碰微信源文件。
 - **v1.17.0** — **多语言（简体中文 / English）**：界面、日志、弹窗、输出目录名（如 `Documents/`、`Pictures/`）与整理清单 CSV 文件名全部走语言包。顶部蓝色横幅新增语言下拉，**切换后立即重建界面（无需重启）**；首次启动按系统语言自动选择，之后记住用户选择（写入 `~/.wechat_file_organizer_config.json`）。**内部标识 ASCII 化**——类别（documents/images/archives/videos/audio/others/encrypted）、整理方式（type/month/year/type-month/type-year/year-month/type-year-month）、时间范围、大小筛选统一用内部 key，配置文件中的旧中文值自动迁移；同步更新字体（中文 YaHei / 英文 Segoe UI）与三种回收站名称（回收站/Trash）。
 - **v1.16.0** — **新增 macOS 支持**：自动探测新版 Mac 微信沙盒目录（`~/Library/Containers/com.tencent.xinWeChat/...`），按 `MessageTemp/<会话>/File|Image|Video|Audio` 结构收集接收文件，多版本/多账号合并扫描同样生效；发版新增**未签名的 .pkg 安装包与 .zip**（Apple Silicon arm64，CI 自动构建）。**安全加固**：非 Windows 平台删除原文件不再静默降级为永久删除——macOS 走 Finder 移入废纸篓（可恢复），Linux 明确跳过；Windows 侧删除失败只报错、绝不误删。

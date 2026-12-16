@@ -13,7 +13,8 @@ REM 说明：pillow 只用于「图片缩略图预览」；装不上也不影响
 REM 关闭 WorkBuddy 的「安全删除」拦截，否则 pyinstaller 覆盖旧 exe 时会失败
 set "CODEBUDDY_SAFE_DELETE_ENABLED=0"
 REM --exclude-module numpy：Pillow 会间接带进 numpy，本工具用不到，排除可省约 12MB
-build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --distpath dist --workpath build\work --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageShow main.py
+REM --add-data web-manager：把完整 Web 管理器打进 exe，供桌面「打开完整管理器」按钮调用
+build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --distpath dist --workpath build\work --add-data "web-manager;web-manager" --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageShow main.py
 echo.
 echo 产物: dist\WeChatFileOrganizer.exe
 pause
