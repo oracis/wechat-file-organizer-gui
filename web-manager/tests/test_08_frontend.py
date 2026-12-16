@@ -182,8 +182,22 @@ class TestFrontendRegression(unittest.TestCase):
         self.assertNotIn("无密码 ZIP 并提示", HTML)
         self.assertEqual(
             m.V2_STRINGS["v2.share_pwd_tip"]["zh"],
-            "加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。")
+            "AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。"
+            "加密组件缺失时会直接报错，不会生成无密码包。")
         self.assertIn(m.V2_STRINGS["v2.share_pwd_tip"]["zh"], HTML)
+
+    def test_share_modal_hardening_hooks_present(self):
+        # v2.8 加固：确认密码、弱密码校验、截断提示、打包中状态、失败恢复按钮、打开分享目录
+        self.assertIn('id="sharepwd2"', HTML)
+        self.assertIn("v2.share_pwd2", m.V2_STRINGS)
+        self.assertIn("v2.share_pwd_mismatch", m.V2_STRINGS)
+        self.assertIn("v2.share_pwd_weak", m.V2_STRINGS)
+        self.assertIn("v2.share_truncated", HTML)
+        self.assertIn("v2.share_working", HTML)
+        self.assertIn("function post(u,data,cb,fail)", HTML)
+        self.assertIn("},done);", HTML)
+        self.assertIn('id="shareopendir"', HTML)
+        self.assertIn("v2.share_open_dir", m.V2_STRINGS)
 
 
 class TestStartupBat(unittest.TestCase):

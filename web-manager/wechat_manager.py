@@ -1537,16 +1537,20 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
 
     安全门与保险箱一致：只接受归档目录内的文件，绝不打包微信源文件。
     与 backup_create 的区别：产出单个可发送的 ZIP，不生成可恢复的 manifest。
+    所有校验均在触碰磁盘之前完成：缺加密组件、密码过短、无有效文件时不会
+    创建保存目录或留下任何文件。打包本身由 share.build_zip 原子写入。
     """
     valid = [p for p in (paths or []) if isinstance(p, str) and _in_archive(p)]
     if not valid:
-        return {"ok": False, "error": "no valid files", "n": 0}
-    dest = os.path.abspath(dest) if dest else SHARE_DIR
-    try:
-        os.makedirs(dest, exist_ok=True)
-    except Exception as e:
-        return {"ok": False, "error": str(e), "n": 0}
+        return {"ok": False, "error": _v2t("v2.share_no_valid"), "n": 0}
+    if password and not share.can_encrypt():
+        msg = share.NEED_PYZIPPER_MSG
+        return {"ok": False, "error": msg, "n": 0,
+                "warning": msg, "warning_code": "need_pyzipper"}
+    if password and len(password) < 6:
+        return {"ok": False, "error": _v2t("v2.share_pwd_weak"), "n": 0}
 
+    dest = os.path.abspath(dest) if dest else SHARE_DIR
     base = str(name or "").strip()
     if base:
         base = re.sub(r'[\\/:*?"<>|]', "", base).strip(" .")
@@ -1562,16 +1566,23 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
         i += 1
 
     names, rels = [], []
-    root = os.path.abspath(dest_dir())
-    for p in valid:
-        nm = os.path.basename(p)
-        names.append(render_export_name(template, nm, os.path.getmtime(p), sender_of(p, nm)))
-        rel = ""
-        if keep_rel:
-            ap = os.path.abspath(p)
-            if ap.lower().startswith(root.lower() + os.sep):
-                rel = os.path.dirname(os.path.relpath(ap, root))
-        rels.append(rel)
+    root = os.path.realpath(dest_dir())
+    try:
+        for p in valid:
+            nm = os.path.basename(p)
+            mtime = os.path.getmtime(p)
+            names.append(render_export_name(template, nm, mtime, sender_of(p, nm)))
+            rel = ""
+            if keep_rel:
+                ap = os.path.realpath(p)
+                if ap.lower().startswith(root.lower() + os.sep):
+                    rel = os.path.dirname(os.path.relpath(ap, root))
+            rels.append(rel)
+    except Exception as e:
+        failed = {"path": str(p), "error": str(e)}
+        return {"ok": False, "n": 0,
+                "error": _v2t("v2.share_err_read") + " (%s)" % os.path.basename(str(p)),
+                "failed": [failed]}
 
     res = share.build_zip(valid, out_path, names=names, rels=rels, password=password)
     res.setdefault("dest", dest)
@@ -1952,12 +1963,35 @@ def is_safe_preview(path):
 
 
 def _in_archive(path):
-    """保险箱只接受归档目录内的副本：源目录文件不加密、不移动。"""
+    """保险箱 / 打包分享只接受归档目录内的副本：源目录文件不加密、不打包、不移动。
+    用 realpath 比较，归档目录内指向外部的符号链接也会被拒绝。"""
     if not isinstance(path, str) or not os.path.isfile(path):
         return False
-    ap = os.path.abspath(path)
-    base = os.path.abspath(dest_dir())
+    ap = os.path.realpath(path)
+    base = os.path.realpath(dest_dir())
     return ap.lower().startswith(base.lower() + os.sep)
+
+
+def open_folder(path):
+    """用系统文件管理器打开目录（跨平台：Windows / macOS / Linux）。"""
+    p = os.path.abspath(path)
+    if sys.platform.startswith("win"):
+        os.startfile(p)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", p])
+    else:
+        subprocess.Popen(["xdg-open", p])
+
+
+def reveal_in_os(path):
+    """在系统文件管理器中定位指定文件（跨平台）。"""
+    p = os.path.normpath(os.path.abspath(path))
+    if sys.platform.startswith("win"):
+        subprocess.Popen(["explorer", "/select,", p])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", p])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(p)])
 
 
 # ---------------- HTML ----------------
@@ -2333,6 +2367,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
       <label data-i18n="v2.share_quickcat">按分类打包</label>
       <button id="sharecatgo" data-i18n="v2.share_go">打包该类</button>
       <span class="hint" data-i18n="v2.share_cat_hint">使用上方选中的分类，打成单个 ZIP 便于发送</span>
+      <button id="shareopendir" data-i18n="v2.share_open_dir">打开分享目录</button>
     </div>
   </div>
   <h3 class="sech" data-i18n="v2.backup_history">备份记录</h3>
@@ -2446,8 +2481,10 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
     <option value="[原名]" data-i18n="v2.tpl_o">原名</option>
   </select>
   <label for="sharepwd" data-i18n="v2.share_pwd">解压密码（可选）</label>
-  <input id="sharepwd" type="password" data-i18n-ph="v2.share_pwd_ph" placeholder="留空不加密" autocomplete="off">
-  <div class="hint" data-i18n="v2.share_pwd_tip">加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。</div>
+  <input id="sharepwd" type="password" data-i18n-ph="v2.share_pwd_ph" placeholder="留空不加密，至少 6 位" autocomplete="off">
+  <label for="sharepwd2" data-i18n="v2.share_pwd2">确认密码</label>
+  <input id="sharepwd2" type="password" data-i18n-ph="v2.share_pwd2_ph" placeholder="再输入一次密码" autocomplete="off">
+  <div class="hint" data-i18n="v2.share_pwd_tip">AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。加密组件缺失时会直接报错，不会生成无密码包。</div>
   <label class="chk" style="margin-top:12px"><input type="checkbox" id="sharerel"> <span data-i18n="v2.backup_keeprel">保留归档分类子目录</span></label>
   <div class="pv" id="sharepv" data-i18n="v2.share_pv">将打包 N 个文件</div>
   <div class="row">
@@ -2691,7 +2728,7 @@ function toast(s){var t=document.getElementById('toast');t.textContent=s;t.class
 function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function api(u,cb){fetch(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
-function post(u,data,cb){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
+function post(u,data,cb,fail){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){if(fail)fail();toast(T('web.err_request'))})}
 function track(ev,props){var d=props||{};d.event=ev;post('/api/track',d,function(){})}
 function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)+' '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function afRows(){var q=document.getElementById('qa').value.trim().toLowerCase(),f=document.getElementById('fa').value;return AF.filter(function(x){return (!q||x.rel.toLowerCase().indexOf(q)>=0)&&(!f||x.cat===f)})}
@@ -3162,14 +3199,18 @@ document.getElementById('baklist').addEventListener('click',function(e){
 // ---- v2.8 打包分享（ZIP，便于发送）----
 var SHAREPATHS=[];
 function openShareModal(paths){
+  var total=paths.length;
   SHAREPATHS=paths.slice(0,500);
   if(!SHAREPATHS.length){toast(T('web.toast_no_sel'));return}
   document.getElementById('sharedestinput').value='';
   document.getElementById('sharenameinput').value='';
   document.getElementById('sharetpl').value='[日期]-[原名]';
   document.getElementById('sharepwd').value='';
+  document.getElementById('sharepwd2').value='';
   document.getElementById('sharerel').checked=false;
-  document.getElementById('sharehint').textContent=T('v2.share_hint',{n:SHAREPATHS.length});
+  var hint=T('v2.share_hint',{n:SHAREPATHS.length});
+  if(total>SHAREPATHS.length)hint+=' '+T('v2.share_truncated',{total:total,n:SHAREPATHS.length});
+  document.getElementById('sharehint').textContent=hint;
   document.getElementById('sharepv').textContent=T('v2.share_pv',{n:SHAREPATHS.length});
   document.getElementById('sharemask').classList.add('on');
 }
@@ -3183,22 +3224,31 @@ document.getElementById('sharecatgo').onclick=function(){
   if(!rows.length){toast(T('v2.share_empty_cat'));return}
   openShareModal(rows.map(function(x){return x.path}));
 };
+document.getElementById('shareopendir').onclick=function(){
+  post('/api/share/opendir',{},function(d){if(!d.ok)toast(d.error||T('web.err_fail'))});
+};
 document.getElementById('sharego').onclick=function(){
   if(!SHAREPATHS.length)return;
-  var btn=this;btn.disabled=true;
+  var pwd=document.getElementById('sharepwd').value;
+  var pwd2=document.getElementById('sharepwd2').value;
+  if(pwd&&pwd.length<6){toast(T('v2.share_pwd_weak'));return}
+  if(pwd!==pwd2){toast(T('v2.share_pwd_mismatch'));return}
+  var btn=this,label=btn.textContent;
+  btn.disabled=true;btn.textContent=T('v2.share_working');
+  function done(){btn.disabled=false;btn.textContent=label}
   post('/api/share/zip',{paths:SHAREPATHS,dest:document.getElementById('sharedestinput').value.trim(),
     name:document.getElementById('sharenameinput').value.trim(),
     template:document.getElementById('sharetpl').value,
     keep_rel:document.getElementById('sharerel').checked,
-    password:document.getElementById('sharepwd').value},function(d){
-    btn.disabled=false;
+    password:pwd},function(d){
+    done();
     if(!d.ok){toast(d.warning_code==='need_pyzipper'?T('v2.share_nopwd'):(d.error||T('web.err_fail')));return}
     closeShareModal();
     toast(T('v2.share_done',{n:d.n}));
     if(confirm(T('v2.share_locate_q')))post('/api/reveal',{path:d.path},function(z){
       if(!z.ok)toast(z.error||T('web.err_locate'));
     });
-  });
+  },done);
 };
 
 // ---- 自动归档规则（按人/群、类型、时间）----
@@ -3878,12 +3928,21 @@ V2_STRINGS = {
     "v2.share_title": {"zh": "打包分享", "en": "Pack files into a ZIP"},
     "v2.share_hint": {"zh": "将把 {n} 个已整理文件打成一个 ZIP，便于发送。只读取归档副本，不改动源文件。", "en": "Will pack {n} organized file(s) into one ZIP for sharing. Only archive copies are read; source files are untouched."},
     "v2.share_dest": {"zh": "保存位置", "en": "Save location"},
-    "v2.share_dest_ph": {"zh": "留空使用默认分享目录", "en": "Leave empty to use the default share folder"},
+    "v2.share_dest_ph": {"zh": "留空使用默认目录（用户主目录下 .wechat_file_organizer/shares）", "en": "Leave empty for the default folder (~/.wechat_file_organizer/shares)"},
     "v2.share_name": {"zh": "压缩包文件名", "en": "ZIP file name"},
     "v2.share_name_ph": {"zh": "留空自动生成", "en": "Leave empty to auto-generate"},
     "v2.share_pwd": {"zh": "解压密码（可选）", "en": "Password (optional)"},
-    "v2.share_pwd_ph": {"zh": "留空不加密", "en": "Leave empty for no encryption"},
-    "v2.share_pwd_tip": {"zh": "加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。", "en": "Password protection needs pyzipper; encrypted ZIP creation is refused when it is missing, never downgraded to plaintext."},
+    "v2.share_pwd_ph": {"zh": "留空不加密，至少 6 位", "en": "Leave empty for no encryption (min 6 chars)"},
+    "v2.share_pwd2": {"zh": "确认密码", "en": "Confirm password"},
+    "v2.share_pwd2_ph": {"zh": "再输入一次密码", "en": "Re-enter the password"},
+    "v2.share_pwd_mismatch": {"zh": "两次输入的密码不一致", "en": "Passwords do not match"},
+    "v2.share_pwd_weak": {"zh": "密码至少 6 个字符", "en": "Password must be at least 6 characters"},
+    "v2.share_working": {"zh": "正在打包…", "en": "Packing…"},
+    "v2.share_truncated": {"zh": "已选 {total} 个，单次最多打包 500 个，将只打包前 {n} 个。", "en": "{total} selected; a single ZIP holds at most 500 files, so only the first {n} will be packed."},
+    "v2.share_open_dir": {"zh": "打开分享目录", "en": "Open share folder"},
+    "v2.share_no_valid": {"zh": "没有可打包的已整理文件", "en": "No organized files available to pack"},
+    "v2.share_err_read": {"zh": "读取文件信息失败", "en": "Failed to read file information"},
+    "v2.share_pwd_tip": {"zh": "AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。加密组件缺失时会直接报错，不会生成无密码包。", "en": "AES-encrypted ZIP; the password is not stored, so keep it safe. Recipients need an AES-capable tool such as 7-Zip or WinRAR. If the encryption component is missing, creation fails and never falls back to an unencrypted ZIP."},
     "v2.share_pv": {"zh": "将打包 {n} 个文件", "en": "Will pack {n} file(s)"},
     "v2.share_start": {"zh": "开始打包", "en": "Create ZIP"},
     "v2.share_done": {"zh": "已打包 {n} 个文件", "en": "Packed {n} file(s)"},
@@ -3983,6 +4042,15 @@ V2_STRINGS = {
     "v2.inv_scanned": {"zh": "已扫描 {n} 个文件，识别 {m} 张发票", "en": "Scanned {n} files, found {m} invoices"},
     "v2.inv_clear_confirm": {"zh": "清空全部发票识别结果？", "en": "Clear all invoice recognition results?"},
 }
+
+
+def _v2t(key, **kwargs):
+    """后端取 V2_STRINGS 文案（与前端 T() 同源），支持 {name} 占位符。"""
+    entry = V2_STRINGS.get(key) or {}
+    text = entry.get(i18n.get_lang()) or entry.get("zh") or key
+    for k, v in (kwargs or {}).items():
+        text = text.replace("{%s}" % k, str(v))
+    return text
 
 
 def _i18n_script():
@@ -4215,6 +4283,16 @@ class Handler(BaseHTTPRequestHandler):
             f.close()
 
     def do_POST(self):
+        # 兜底：任何未预期异常都回 JSON，避免连接直接断开、前端按钮卡死
+        try:
+            self._do_post()
+        except Exception as e:
+            try:
+                self.send_json({"ok": False, "error": str(e)})
+            except Exception:
+                pass
+
+    def _do_post(self):
         if not self.guard(need_token=True):
             return
         path = urlparse(self.path).path
@@ -4263,7 +4341,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": False,
                                        "error": i18n.t("web.err_file_missing")})
             try:
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                reveal_in_os(os.path.normpath(p))
                 return self.send_json({"ok": True})
             except Exception as e:
                 return self.send_json({"ok": False, "error": str(e)})
@@ -4398,6 +4476,13 @@ class Handler(BaseHTTPRequestHandler):
                 template=str(data.get("template", "") or ""),
                 keep_rel=bool(data.get("keep_rel", False)),
                 password=str(data.get("password", "") or "")))
+        if path == "/api/share/opendir":
+            try:
+                os.makedirs(SHARE_DIR, exist_ok=True)
+                open_folder(SHARE_DIR)
+                return self.send_json({"ok": True, "path": SHARE_DIR})
+            except Exception as e:
+                return self.send_json({"ok": False, "error": str(e)})
         if path == "/api/rules/preview":
             return self.send_json(rule_preview(rule=data))
         if path == "/api/rules/save":
@@ -4457,7 +4542,7 @@ class Handler(BaseHTTPRequestHandler):
             for p in paths:
                 if not _in_archive(p):
                     return self.send_json({"ok": False,
-                                           "error": i18n.t("v2.vault_only_archive")})
+                                           "error": _v2t("v2.vault_only_archive")})
             return self.send_json(_vault().add(paths))
         if path == "/api/vault/open":
             res = _vault().open(str(data.get("id", "")))

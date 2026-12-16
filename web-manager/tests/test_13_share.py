@@ -71,19 +71,26 @@ class TestBuildZip(unittest.TestCase):
             with zipfile.ZipFile(out) as z:
                 self.assertEqual(sorted(z.namelist()), ["a (1).pdf", "a.pdf"])
 
-    def test_invalid_paths_skipped(self):
+    def test_invalid_paths_fail_atomically(self):
         with Sandbox() as sb:
             good = sb.mkfile("good.pdf", b"OK", base=sb.tmp)
             out = os.path.join(sb.tmp, "skip.zip")
             r = sh.build_zip([None, 123, os.path.join(sb.tmp, "gone.pdf"), good], out)
-            self.assertTrue(r["ok"])
+            self.assertFalse(r["ok"], "存在无效路径时应整体失败")
             self.assertEqual(r["n"], 1)
+            self.assertEqual(len(r["failed"]), 3)
+            self.assertTrue(r["error"])
+            self.assertFalse(os.path.exists(out), "失败时不得留下半成品包")
+            self.assertEqual([x for x in os.listdir(sb.tmp) if x.startswith("skip.zip")], [])
 
     def test_all_invalid_returns_not_ok(self):
         with Sandbox() as sb:
-            r = sh.build_zip([], os.path.join(sb.tmp, "empty.zip"))
+            out = os.path.join(sb.tmp, "empty.zip")
+            r = sh.build_zip([], out)
             self.assertFalse(r["ok"])
             self.assertEqual(r["n"], 0)
+            self.assertTrue(r["error"], "失败必须带明确错误原因")
+            self.assertFalse(os.path.exists(out), "失败时不得留下空包")
 
     def test_keep_rel_structure(self):
         with Sandbox() as sb:
@@ -132,13 +139,15 @@ class TestBuildZip(unittest.TestCase):
     def test_password_without_pyzipper_fails_without_writing_file(self):
         with Sandbox() as sb:
             a = sb.mkfile("a.pdf", b"CONFIDENTIAL", base=sb.tmp)
-            out = os.path.join(sb.tmp, "plain.zip")
+            out_dir = os.path.join(sb.tmp, "newdir")
+            out = os.path.join(out_dir, "plain.zip")
             r = sh.build_zip([a], out, password="secret", zipper=False)
             self.assertFalse(r["ok"])
             self.assertFalse(r["encrypted"])
             self.assertEqual(r["warning_code"], "need_pyzipper")
             self.assertIn("pyzipper", r["error"])
             self.assertFalse(os.path.exists(out), "缺依赖时绝不能留下明文包")
+            self.assertFalse(os.path.exists(out_dir), "缺依赖时不应创建目标目录")
 
     def test_no_password_without_pyzipper_still_works(self):
         with Sandbox() as sb:
@@ -178,6 +187,26 @@ class TestRealPyzipper(unittest.TestCase):
                 with zipfile.ZipFile(out) as z:
                     z.read("secret.pdf")
 
+    @unittest.skipUnless(sh.pyzipper_module() is not None, "pyzipper 未安装")
+    def test_real_aes_is_aes256_and_supports_unicode(self):
+        import pyzipper
+        with Sandbox() as sb:
+            p = sb.mkfile("保密 合同.pdf", b"TOP-SECRET-UNICODE", base=sb.tmp)
+            out = os.path.join(sb.tmp, "unicode-aes.zip")
+            r = sh.build_zip([p], out, names=["保密 合同.pdf"], password="密码AES123")
+            self.assertTrue(r["ok"] and r["encrypted"], r)
+            with open(out, "rb") as f:
+                raw = f.read()
+            self.assertNotIn(b"TOP-SECRET-UNICODE", raw, "包内不得出现明文内容")
+            idx = raw.find(b"\x01\x99")
+            self.assertGreaterEqual(idx, 0, "应包含 AES extra field (0x9901)")
+            self.assertEqual(raw[idx + 8], 3, "AES 强度应为 AES-256")
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(z.infolist()[0].compress_type, 99)
+            with pyzipper.AESZipFile(out) as z:
+                z.setpassword("密码AES123".encode("utf-8"))
+                self.assertEqual(z.read("保密 合同.pdf"), b"TOP-SECRET-UNICODE")
+
 
 class TestShareZipBackend(unittest.TestCase):
     def test_default_dir_and_auto_name(self):
@@ -216,9 +245,30 @@ class TestShareZipBackend(unittest.TestCase):
             p = sb.mkfile("聊天/合同.pdf", b"SECRET", base=sb.src)
             r = m.share_zip([p])
             self.assertFalse(r["ok"])
-            self.assertEqual(r["error"], "no valid files")
+            self.assertEqual(r["error"], m._v2t("v2.share_no_valid"))
             self.assertTrue(os.path.isfile(p), "源文件绝不能被改动")
             self.assertEqual(sb.read(p), b"SECRET")
+
+    def test_weak_password_rejected_without_side_effects(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            dest = os.path.join(sb.tmp, "weak-dest")
+            r = m.share_zip([p], dest=dest, password="abc")
+            self.assertFalse(r["ok"])
+            self.assertIn("6", r["error"])
+            self.assertFalse(os.path.exists(dest), "失败时不应创建目标目录")
+
+    def test_symlink_to_source_rejected(self):
+        with Sandbox() as sb:
+            secret = sb.mkfile("secret.txt", b"SRC", base=sb.src)
+            link = os.path.join(sb.dest, "link.txt")
+            try:
+                os.symlink(secret, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("当前环境不允许创建符号链接")
+            self.assertFalse(m._in_archive(link), "指向归档目录外的符号链接必须被拒绝")
+            r = m.share_zip([link])
+            self.assertFalse(r["ok"])
 
     def test_keep_rel_structure(self):
         with Sandbox() as sb:
@@ -283,24 +333,54 @@ class TestShareApi(unittest.TestCase):
     @unittest.skipUnless(sh.pyzipper_module() is not None, "pyzipper 未安装")
     def test_api_encrypted_response_flags(self):
         st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
-                                               "password": "pwd"})
+                                               "password": "123456"})
         self.assertEqual(st, 200)
         self.assertTrue(d["ok"])
         self.assertTrue(d["encrypted"])
         self.assertEqual(d["warning_code"], "")
 
+    def test_api_weak_password_rejected(self):
+        st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
+                                               "password": "abc"})
+        self.assertEqual(st, 200)
+        self.assertFalse(d["ok"])
+        self.assertIn("6", d["error"])
+        self.assertFalse(os.path.exists(m.SHARE_DIR), "失败时不应创建分享目录")
+
     def test_api_password_without_pyzipper_fails(self):
         old = sh._pyzipper
+        dest = os.path.join(self.sb.tmp, "no-create-me")
         try:
             sh._pyzipper = None
             st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
-                                                   "password": "pwd"})
+                                                   "password": "123456",
+                                                   "dest": dest})
             self.assertEqual(st, 200)
             self.assertFalse(d["ok"])
             self.assertEqual(d["warning_code"], "need_pyzipper")
-            self.assertFalse(os.path.exists(d["path"]), "失败时不得留下明文包")
+            self.assertFalse(d.get("path") and os.path.exists(d["path"]),
+                             "失败时不得留下明文包")
+            self.assertFalse(os.path.exists(dest), "缺依赖失败时不应创建目标目录")
         finally:
             sh._pyzipper = old
+
+    def test_api_internal_error_returns_json_and_keeps_server_alive(self):
+        from unittest import mock
+        with mock.patch.object(m, "share_zip", side_effect=RuntimeError("boom")):
+            st, d = self.sb.api("/api/share/zip", {"paths": [self.file]})
+        self.assertEqual(st, 200)
+        self.assertFalse(d["ok"])
+        self.assertIn("boom", d["error"])
+        st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
+                                               "template": "[原名]"})
+        self.assertTrue(d["ok"], "异常兜底后服务应仍可用")
+
+    def test_api_open_share_dir(self):
+        st, d = self.sb.api("/api/share/opendir", {})
+        self.assertEqual(st, 200)
+        self.assertTrue(d["ok"], d)
+        self.assertTrue(os.path.isdir(m.SHARE_DIR), "应创建分享目录")
+        self.assertTrue(self.sb.opened or self.sb.popen_calls)
 
 
 if __name__ == "__main__":
