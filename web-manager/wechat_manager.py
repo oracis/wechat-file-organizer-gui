@@ -2447,7 +2447,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </select>
   <label for="sharepwd" data-i18n="v2.share_pwd">解压密码（可选）</label>
   <input id="sharepwd" type="password" data-i18n-ph="v2.share_pwd_ph" placeholder="留空不加密" autocomplete="off">
-  <div class="hint" data-i18n="v2.share_pwd_tip">加密包需要可选组件 pyzipper；未安装时会自动生成无密码 ZIP 并提示。</div>
+  <div class="hint" data-i18n="v2.share_pwd_tip">加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。</div>
   <label class="chk" style="margin-top:12px"><input type="checkbox" id="sharerel"> <span data-i18n="v2.backup_keeprel">保留归档分类子目录</span></label>
   <div class="pv" id="sharepv" data-i18n="v2.share_pv">将打包 N 个文件</div>
   <div class="row">

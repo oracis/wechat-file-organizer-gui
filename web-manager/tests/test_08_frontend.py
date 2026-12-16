@@ -176,6 +176,15 @@ class TestFrontendRegression(unittest.TestCase):
         self.assertIn("esc(r.name)", HTML)
         self.assertIn("esc(r.id)", HTML)
 
+    def test_share_pwd_tip_never_promises_plaintext_fallback(self):
+        # 回归：静态兜底文案曾写「未安装时自动生成无密码 ZIP」，与后端拒绝降级不符
+        self.assertNotIn("自动生成无密码", HTML)
+        self.assertNotIn("无密码 ZIP 并提示", HTML)
+        self.assertEqual(
+            m.V2_STRINGS["v2.share_pwd_tip"]["zh"],
+            "加密包需要 pyzipper；未安装时会拒绝生成加密包，不会生成无密码包。")
+        self.assertIn(m.V2_STRINGS["v2.share_pwd_tip"]["zh"], HTML)
+
 
 class TestStartupBat(unittest.TestCase):
     """项目规范：所有 .bat 必须 GBK 编码 + 纯 CRLF + chcp 936 + py -3 + %~dp0。"""
