@@ -989,22 +989,35 @@ def save_invoices(items):
 
 
 def invoice_scan(limit=2000):
-    """扫描归档副本，识别发票并结构化金额，结果增量合并（按 path）。"""
+    """扫描归档副本，识别发票并结构化金额，结果增量合并（按 path）。
+
+    归档里已删除/移走的文件对应旧记录会被剔除，避免列表残留失效路径。
+    """
     files = dest_files()
     paths = [f["path"] for f in files]
-    records = invoice.scan_files(paths, extract_content, limit=limit)
-    # 合并：以 path 为键，新结果覆盖旧结果；保留已消失文件的旧记录
+    stats = {}
+    records = invoice.scan_files(paths, extract_content, limit=limit, stats=stats)
     with INVOICE_LOCK:
         old = load_invoices()
-        by_path = {x.get("path"): x for x in old if isinstance(x, dict) and x.get("path")}
+        by_path = {}
+        for x in old:
+            if not isinstance(x, dict) or not x.get("path"):
+                continue
+            p = x["path"]
+            if os.path.isfile(p) and _in_archive(p):
+                by_path[p] = x
         for r in records:
             r["scanned_at"] = time.time()
             by_path[r["path"]] = r
         items = sorted(by_path.values(),
                        key=lambda x: (-(x.get("amount") or 0), x.get("name") or ""))
         save_invoices(items)
-    track_event("invoice_scan", files=len(paths), found=len(records))
-    return {"scanned": len(paths), "found": len(records), "items": items}
+    processed = stats.get("processed", len(paths))
+    total = stats.get("total", len(paths))
+    truncated = bool(stats.get("truncated"))
+    track_event("invoice_scan", files=processed, found=len(records), truncated=truncated)
+    return {"scanned": processed, "total": total, "truncated": truncated,
+            "found": len(records), "items": items}
 
 
 def invoice_report_csv():
@@ -2154,6 +2167,17 @@ def open_folder(path):
         subprocess.Popen(["xdg-open", p])
 
 
+def open_in_os(path):
+    """用系统默认程序打开文件（跨平台：Windows / macOS / Linux）。"""
+    p = os.path.abspath(path)
+    if sys.platform.startswith("win"):
+        os.startfile(p)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", p])
+    else:
+        subprocess.Popen(["xdg-open", p])
+
+
 def reveal_in_os(path):
     """在系统文件管理器中定位指定文件（跨平台）。"""
     p = os.path.normpath(os.path.abspath(path))
@@ -2578,10 +2602,12 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
     </div>
     <div class="cfg-row" id="vaultauth">
       <input id="vpwd" type="password" data-i18n-ph="v2.vault_pwd_ph" placeholder="至少 6 个字符" autocomplete="off" style="width:200px">
+      <input id="vpwd2" type="password" data-i18n-ph="v2.vault_pwd2_ph" placeholder="再次输入密码确认" autocomplete="off" style="width:200px;display:none">
       <button class="primary" id="vinit" data-i18n="v2.vault_init">创建保险箱</button>
       <button class="primary" id="vunlock" data-i18n="v2.vault_unlock" style="display:none">解锁</button>
       <button id="vlock" data-i18n="v2.vault_lock" style="display:none">锁定</button>
     </div>
+    <div class="hint" data-i18n="v2.vault_init_warn">密码不会保存，忘记后无法恢复；创建时需输入两次确认。</div>
     <div class="cfg-row" id="vaultaddrow" style="display:none">
       <button id="vaddsel" data-i18n="v2.vault_add_sel">加入选中文件</button>
       <span class="mut" data-i18n="v2.vault_add">在「已整理文件」页选择后加入</span>
@@ -3812,11 +3838,11 @@ function renderVault(){
   var unlocked=VAULT&&VAULT.unlocked;
   var init=document.getElementById('vinit'),unlock=document.getElementById('vunlock'),
       lock=document.getElementById('vlock'),addrow=document.getElementById('vaultaddrow'),
-      pwd=document.getElementById('vpwd');
+      pwd=document.getElementById('vpwd'),pwd2=document.getElementById('vpwd2');
   var st=document.getElementById('vstat');
-  if(!VAULT||!VAULT.exists){st.textContent=T('v2.vault_uninitialized');init.style.display='';unlock.style.display='none';lock.style.display='none';addrow.style.display='none'}
-  else if(unlocked){st.textContent=T('v2.vault_unlocked')+' · '+T('v2.vault_count',{n:VAULT.count});init.style.display='none';unlock.style.display='none';lock.style.display='';addrow.style.display='';pwd.value=''}
-  else{st.textContent=T('v2.vault_locked');init.style.display='none';unlock.style.display='';lock.style.display='none';addrow.style.display='none'}
+  if(!VAULT||!VAULT.exists){st.textContent=T('v2.vault_uninitialized');init.style.display='';unlock.style.display='none';lock.style.display='none';addrow.style.display='none';pwd2.style.display='';pwd2.value=''}
+  else if(unlocked){st.textContent=T('v2.vault_unlocked')+' · '+T('v2.vault_count',{n:VAULT.count});init.style.display='none';unlock.style.display='none';lock.style.display='';addrow.style.display='';pwd.value='';pwd2.value='';pwd2.style.display='none'}
+  else{st.textContent=T('v2.vault_locked');init.style.display='none';unlock.style.display='';lock.style.display='none';addrow.style.display='none';pwd2.value='';pwd2.style.display='none'}
   var items=(VAULT&&VAULT.items)||[];
   document.getElementById('vlist').innerHTML=items.map(function(x,i){
     return '<tr><td class="mut">'+esc(x.added)+'</td><td class="name" title="'+esc(x.origin||'')+'">'+esc(x.name)+'</td><td class="mut num">'+fmt(x.size)+'</td><td>'+
@@ -3833,7 +3859,9 @@ function loadVault(){api('/api/vault/status',function(s){
 })}
 document.getElementById('vinit').onclick=function(){
   var p=document.getElementById('vpwd').value;
+  var p2=document.getElementById('vpwd2').value;
   if(p.length<6){toast(T('v2.vault_weak'));return}
+  if(p!==p2){toast(T('v2.vault_pwd_mismatch'));return}
   post('/api/vault/init',{password:p},function(d){if(d.ok){toast(T('v2.vault_init_ok'));loadVault()}else toast(d.error||T('web.err_fail'))});
 };
 document.getElementById('vunlock').onclick=function(){
@@ -3891,12 +3919,14 @@ function renderInvoices(){
 function loadInvoices(){api('/api/invoice/list',function(d){INVLIST=d.items||[];renderInvoices()})}
 document.getElementById('invscan').onclick=function(){
   var b=this;b.disabled=true;b.textContent=T('v2.inv_scanning');
+  function done(){b.disabled=false;b.textContent=T('v2.inv_scan')}
   post('/api/invoice/scan',{},function(d){
-    b.disabled=false;b.textContent=T('v2.inv_scan');
+    done();
     if(!d.ok){toast(d.error||T('web.err_request'));return}
     INVLIST=d.items||[];renderInvoices();
-    toast(T('v2.inv_scanned',{n:d.scanned,m:d.found}));track('invoice_scan',{n:d.found});
-  });
+    toast(d.truncated?T('v2.inv_scanned_trunc',{n:d.scanned,t:d.total,m:d.found}):T('v2.inv_scanned',{n:d.scanned,m:d.found}));
+    track('invoice_scan',{n:d.found});
+  },done);
 };
 document.getElementById('invreport').onclick=function(){window.location.href='/api/invoice/report'};
 document.getElementById('invclear').onclick=function(){
@@ -4245,6 +4275,9 @@ V2_STRINGS = {
     "v2.vault_delete_confirm": {"zh": "从保险箱永久删除「{name}」？此操作不可恢复。", "en": "Permanently delete \"{name}\" from the vault? This cannot be undone."},
     "v2.vault_select_dest": {"zh": "请选择导出目录（保险箱不会自动创建目录）", "en": "Choose an export folder (the vault will not create one)"},
     "v2.vault_weak": {"zh": "密码至少 6 个字符", "en": "Password must be at least 6 characters"},
+    "v2.vault_pwd2_ph": {"zh": "再次输入密码确认", "en": "Confirm password"},
+    "v2.vault_pwd_mismatch": {"zh": "两次输入的密码不一致", "en": "The two passwords do not match"},
+    "v2.vault_init_warn": {"zh": "密码不会保存，忘记后无法恢复；创建时需输入两次确认。", "en": "The password is never stored and cannot be recovered if forgotten; enter it twice when creating the vault."},
     # v2.7 发票识别
     "v2.inv_title": {"zh": "发票识别（金额提取）", "en": "Invoice recognition (amount extraction)"},
     "v2.inv_hint": {"zh": "扫描归档副本，自动识别发票并提取金额、日期、发票号与购销方；只读副本不动源文件。低置信度请人工核对。", "en": "Scan archived copies to detect invoices and extract amount, date, number and parties. Read-only; review low-confidence results."},
@@ -4264,6 +4297,7 @@ V2_STRINGS = {
     "v2.inv_located": {"zh": "定位", "en": "Locate"},
     "v2.inv_scanning": {"zh": "正在扫描…", "en": "Scanning…"},
     "v2.inv_scanned": {"zh": "已扫描 {n} 个文件，识别 {m} 张发票", "en": "Scanned {n} files, found {m} invoices"},
+    "v2.inv_scanned_trunc": {"zh": "共 {t} 个文件，本次仅扫描前 {n} 个，识别 {m} 张发票", "en": "Scanned the first {n} of {t} files, found {m} invoices"},
     "v2.inv_clear_confirm": {"zh": "清空全部发票识别结果？", "en": "Clear all invoice recognition results?"},
 }
 
@@ -4776,8 +4810,9 @@ class Handler(BaseHTTPRequestHandler):
             res = _vault().open(str(data.get("id", "")))
             if res.get("ok") and os.path.isfile(res.get("path", "")):
                 try:
-                    os.startfile(res["path"])
+                    open_in_os(res["path"])
                 except Exception as e:
+                    _vault().cleanup_temp(path=res["path"])
                     return self.send_json({"ok": False, "error": str(e)})
             return self.send_json(res)
         if path == "/api/vault/export":
@@ -4788,6 +4823,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/invoice/scan":
             res = invoice_scan()
             return self.send_json({"ok": True, "scanned": res["scanned"],
+                                   "total": res["total"], "truncated": res["truncated"],
                                    "found": res["found"], "items": res["items"]})
         if path == "/api/invoice/clear":
             with INVOICE_LOCK:

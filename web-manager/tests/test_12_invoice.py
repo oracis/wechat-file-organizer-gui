@@ -22,6 +22,18 @@ SAMPLE = """电子发票（普通发票）
 价税合计（大写）壹万伍仟圆整   （小写）¥15000.00
 """
 
+# 带明细行的标准发票：明细「金额 ¥100.00」出现在「价税合计 ￥106.00」之前
+ITEMIZED = """增值税电子普通发票
+发票代码：011002000611
+发票号码：12345678
+开票日期：2026年12月16日
+购买方名称：北京某某科技有限公司
+销售方名称：上海某某服务有限公司
+项目名称 规格 单位 数量 单价 金额 税率 税额
+*技术服务* 1 100.00 金额 ¥100.00 税率 6% 税额 ¥6.00
+价税合计（大写）壹佰零陆元整 （小写）￥106.00
+"""
+
 
 class TestChineseAmount(unittest.TestCase):
     def test_basic_amounts(self):
@@ -69,6 +81,34 @@ class TestAnalyze(unittest.TestCase):
         self.assertIn("amount_mismatch", r["warnings"])
         self.assertEqual(r["amount"], 14000.0)  # 小写优先
 
+    def test_amount_prefers_total_over_line_item(self):
+        # 回归：明细行「金额 ¥100.00」在价税合计之前，曾误取 100 并导致大小写冲突
+        r = iv.analyze(ITEMIZED, "发票.pdf")
+        self.assertEqual(r["amount"], 106.0)
+        self.assertEqual(r["amount_lower"], 106.0)
+        self.assertEqual(r["amount_upper"], 106.0)
+        self.assertIs(r["amount_consistent"], True)
+        self.assertFalse(r["needs_review"])
+        self.assertNotIn("amount_mismatch", r["warnings"])
+        self.assertIn("106.00", r["amount_raw"])
+
+    def test_lower_amount_integer_and_one_decimal(self):
+        cases = {
+            "价税合计 ￥106": 106.0,
+            "小写 106.5": 106.5,
+            "价税合计（小写）¥1,234.5": 1234.5,
+            "价税合计: 2000": 2000.0,
+        }
+        for s, want in cases.items():
+            with self.subTest(s=s):
+                val, _raw = iv._extract_amount_lower(s)
+                self.assertEqual(val, want)
+
+    def test_amount_prefers_currency_over_plain_label_without_total(self):
+        t = "项目 *服务* 金额 ¥100.00\n合计 ￥106.00"
+        val, _ = iv._extract_amount_lower(iv.normalize_text(t))
+        self.assertEqual(val, 106.0)
+
     def test_low_quality_not_invoice(self):
         r = iv.analyze("收到一张发票 金额 300 元 日期 12/16/2026")
         self.assertFalse(r["is_invoice"])
@@ -113,6 +153,17 @@ class TestAnalyze(unittest.TestCase):
         self.assertEqual(recs[0]["amount"], 15000.0)
         self.assertEqual(recs[0]["source"], "pdf")
 
+    def test_scan_files_limit_and_stats(self):
+        stats = {}
+        recs = iv.scan_files(
+            ["/fake/%d.pdf" % i for i in range(5)] + ["/fake/0.pdf"],
+            lambda p: (SAMPLE, "pdf"), limit=2, stats=stats)
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(stats, {"total": 5, "processed": 2, "truncated": True})
+        stats2 = {}
+        iv.scan_files(["/fake/a.pdf"], lambda p: (SAMPLE, "pdf"), limit=2, stats=stats2)
+        self.assertEqual(stats2, {"total": 1, "processed": 1, "truncated": False})
+
 
 class TestInvoiceAPI(unittest.TestCase):
     def test_scan_list_report_clear(self):
@@ -146,6 +197,42 @@ class TestInvoiceAPI(unittest.TestCase):
             sb.mkfile("documents/普通.txt", "这是一段普通文档内容".encode("utf-8"), base=sb.dest)
             st, d = sb.api("/api/invoice/scan", {})
             self.assertEqual(d["found"], 0)
+
+    def test_rescan_prunes_deleted_files(self):
+        with Sandbox() as sb:
+            sb.start_server()
+            p = sb.mkfile("documents/发票-办公.txt", SAMPLE.encode("utf-8"), base=sb.dest)
+            st, d = sb.api("/api/invoice/scan", {})
+            self.assertEqual(len(d["items"]), 1)
+            self.assertIn("truncated", d)
+            self.assertFalse(d["truncated"])
+            self.assertEqual(d["total"], 1)
+            os.remove(p)
+            st, d = sb.api("/api/invoice/scan", {})
+            self.assertEqual(d["scanned"], 0)
+            self.assertEqual(d["items"], [])
+            st, d = sb.api("/api/invoice/list")
+            self.assertEqual(d["items"], [])
+
+    def test_scan_reports_truncation(self):
+        with Sandbox() as sb:
+            sb.start_server()
+            for i in range(3):
+                sb.mkfile("documents/发票-%d.txt" % i, SAMPLE.encode("utf-8"), base=sb.dest)
+            res = m.invoice_scan(limit=2)
+            self.assertEqual(res["total"], 3)
+            self.assertEqual(res["scanned"], 2)
+            self.assertTrue(res["truncated"])
+            self.assertEqual(res["found"], 2)
+
+    def test_scan_button_restores_on_request_failure(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "wechat_manager.py")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("post('/api/invoice/scan',{},function(d){", src)
+        self.assertIn("},done);", src)
+        self.assertIn("v2.inv_scanned_trunc", src)
 
     def test_sandbox_isolated(self):
         """真实 INVOICE_PATH 不被测试污染：沙箱内 INVOICE_PATH 指向临时目录。"""

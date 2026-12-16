@@ -96,6 +96,7 @@ class Vault:
         self.root = os.path.abspath(root)
         self._key = None                   # (enc_key, mac_key)，lock() 清除
         self._manifest = None              # 解锁后的明文清单 dict
+        self._opened = []                  # open() 解密到临时目录的明文：(fid, path, workdir)
         self._lock = threading.RLock()
 
     # ---------- 路径 ----------
@@ -130,9 +131,44 @@ class Vault:
 
     def lock(self):
         with self._lock:
+            cleaned = self.cleanup_temp()
             self._key = None
             self._manifest = None
-            return {"ok": True}
+            return {"ok": True, "cleaned": cleaned}
+
+    def cleanup_temp(self, path=None, fid=None):
+        """清理 open() 解密出的临时明文，并尝试删除已空的工作目录。
+
+        path/fid 均为空时清理全部；返回实际删除的文件数。
+        锁定保险箱、删除条目或打开失败时调用，避免明文长期残留在临时目录。
+        """
+        with self._lock:
+            cleaned = 0
+            keep = []
+            want_path = os.path.normcase(os.path.abspath(path)) if path else None
+            for item in self._opened:
+                item_fid, p, wd = item
+                match = True
+                if want_path is not None:
+                    match = os.path.normcase(os.path.abspath(p)) == want_path
+                elif fid is not None:
+                    match = item_fid == fid
+                if not match:
+                    keep.append(item)
+                    continue
+                try:
+                    if p and os.path.isfile(p):
+                        os.remove(p)
+                        cleaned += 1
+                except Exception:
+                    pass
+                try:
+                    if wd and os.path.isdir(wd) and not os.listdir(wd):
+                        os.rmdir(wd)
+                except Exception:
+                    pass
+            self._opened = keep
+            return cleaned
 
     # ---------- 初始化 / 解锁 ----------
     def init(self, password):
@@ -258,7 +294,10 @@ class Vault:
         return {"ok": True, "items": items}
 
     def open(self, fid, workdir=None):
-        """解密到临时工作区并返回路径，供系统调用默认程序打开。"""
+        """解密到临时工作区并返回路径，供系统调用默认程序打开。
+
+        临时明文路径会被记录，lock()/delete() 或调用 cleanup_temp() 时删除。
+        """
         if not self.unlocked():
             return {"ok": False, "error": "保险箱已锁定"}
         entry = self._find(fid)
@@ -270,6 +309,9 @@ class Vault:
             safe = self._safe_name(entry.get("name") or fid)
             out = os.path.join(wd, safe)
             self._decrypt_file(self._blob_path(fid), out)
+            with self._lock:
+                if not any(x[1] == out for x in self._opened):
+                    self._opened.append((fid, out, wd))
             return {"ok": True, "path": out, "sha256": entry.get("sha256", "")}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -313,6 +355,7 @@ class Vault:
                 return {"ok": False, "error": str(e)}
             self._manifest["files"] = [x for x in self._manifest["files"] if x.get("id") != fid]
             self._save_manifest()
+            self.cleanup_temp(fid=fid)
             return {"ok": True}
 
     # ---------- 加解密原语（流式 + Encrypt-then-MAC） ----------

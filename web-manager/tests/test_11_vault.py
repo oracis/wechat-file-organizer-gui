@@ -162,6 +162,43 @@ class TestVaultCore(unittest.TestCase):
         self.assertFalse(os.path.exists(blob))
         self.assertEqual(self.v.list()["items"], [])
 
+    def test_open_temp_plaintext_cleaned_on_lock(self):
+        self.v.init("secret123")
+        p = self._mk("机密.txt", b"PLAINTEXT-BODY")
+        self.v.add([p])
+        fid = self.v.list()["items"][0]["id"]
+        wd = os.path.join(self.root, "openwd")
+        res = self.v.open(fid, workdir=wd)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(os.path.isfile(res["path"]))
+        with open(res["path"], "rb") as f:
+            self.assertEqual(f.read(), b"PLAINTEXT-BODY")
+        r = self.v.lock()
+        self.assertTrue(r["ok"])
+        self.assertGreaterEqual(r["cleaned"], 1)
+        self.assertFalse(os.path.exists(res["path"]), "锁定后必须删除临时明文")
+        self.assertFalse(os.path.isdir(wd), "空的工作目录也应清理")
+
+    def test_delete_cleans_opened_plaintext(self):
+        self.v.init("secret123")
+        p = self._mk("a.txt", b"secret")
+        self.v.add([p])
+        fid = self.v.list()["items"][0]["id"]
+        res = self.v.open(fid, workdir=os.path.join(self.root, "wd2"))
+        self.assertTrue(res["ok"])
+        self.assertTrue(os.path.isfile(res["path"]))
+        self.assertTrue(self.v.delete(fid)["ok"])
+        self.assertFalse(os.path.exists(res["path"]))
+
+    def test_ui_requires_password_confirmation(self):
+        self.assertIn('id="vpwd2"', m.HTML)
+        self.assertIn("v2.vault_pwd2_ph", m.HTML)
+        self.assertIn("v2.vault_pwd_mismatch", m.HTML)
+        self.assertIn("v2.vault_init_warn", m.HTML)
+        self.assertNotEqual(m.V2_STRINGS["v2.vault_pwd2_ph"]["zh"],
+                            m.V2_STRINGS["v2.vault_pwd_ph"]["zh"])
+        self.assertIn("密码不会保存", m.V2_STRINGS["v2.vault_init_warn"]["zh"])
+
     def test_locked_ops_rejected(self):
         self.v.init("secret123")
         self.v.lock()
@@ -230,6 +267,27 @@ class TestVaultHTTP(unittest.TestCase):
         self.assertFalse(d["ok"])
         st, d = self.sb.api("/api/vault/unlock", {"password": "secret123"})
         self.assertTrue(d["ok"])
+
+    def test_open_api_cross_platform_and_lock_cleans_temp(self):
+        self.sb.api("/api/vault/init", {"password": "secret123"})
+        self.sb.api("/api/vault/add", {"paths": [self.arch]})
+        st, d = self.sb.api("/api/vault/list")
+        fid = d["items"][0]["id"]
+        old = m.sys.platform
+        try:
+            m.sys.platform = "darwin"
+            st, d = self.sb.api("/api/vault/open", {"id": fid})
+            self.assertTrue(d["ok"], d)
+            self.assertTrue(os.path.isfile(d["path"]))
+            cmds = [" ".join(map(str, c[0])) for c in self.sb.popen_calls]
+            self.assertTrue(any("open" in c for c in cmds), cmds)
+            temp = d["path"]
+            st, lk = self.sb.api("/api/vault/lock", {})
+            self.assertTrue(lk["ok"])
+            self.assertGreaterEqual(lk.get("cleaned", 0), 1)
+            self.assertFalse(os.path.exists(temp), "锁定后 API 解密出的临时明文应被清理")
+        finally:
+            m.sys.platform = old
 
     def test_csrf_required(self):
         # 写操作缺 CSRF 令牌应被 guard 拒绝（415/403）

@@ -115,19 +115,45 @@ def cn_amount_to_float(s):
     return round(value, 2)
 
 
+_AMOUNT_NUM = r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
+
+
 def _extract_amount_lower(text):
-    """提取小写金额，返回 (float, 原文)。优先带货币符/'价税合计'的上下文。"""
-    patterns = [
-        r"(?:价税合计|合计金额|小写|金额(?:合计)?|总计|￥|¥)\s*[:：]?\s*([0-9][0-9,]*\.\d{2})",
-        r"([￥¥])\s*([0-9][0-9,]*\.\d{2})",
-    ]
+    """提取小写金额，返回 (float, 原文)。
+
+    按优先级分模式匹配：价税合计/小写 > 货币符号 > 明细金额。
+    不能把「金额」和「价税合计」放进同一个交替分支——发票明细行的
+    「金额 ¥100.00」通常出现在「价税合计 ￥106.00」之前，会先被命中，
+    导致取到明细金额而不是价税合计。支持无小数、1 位与 2 位小数。
+    """
+    patterns = (
+        # 1) 价税合计（可能夹着「（大写）…（小写）」）后的金额
+        r"(?:价税合计|价税总额|含税金额|含税价)[^\n]{0,60}?" + _AMOUNT_NUM,
+        # 2) 「小写」标签
+        r"(?:小写金额|小写)\s*[)）]?\s*[:：]?\s*[￥¥]?\s*" + _AMOUNT_NUM,
+        # 3) 合计 / 总计 字段（排除「价税合计」重复命中）
+        r"(?:合计金额|金额合计|(?<!价税)合计|总计|总金额)\s*[:：]?\s*[￥¥]?\s*" + _AMOUNT_NUM,
+        # 4) 带货币符号的金额
+        r"[￥¥]\s*" + _AMOUNT_NUM,
+        # 5) 兜底：明细「金额」字段（无货币符时要求带小数，避免误抓普通文本里的整数）
+        r"金额(?:合计)?\s*[:：]?\s*([0-9][0-9,]*\.[0-9]{1,2})",
+    )
     for pat in patterns:
         for m in re.finditer(pat, text):
-            num = m.group(2) if m.lastindex and m.lastindex >= 2 and m.group(1) in "￥¥" else m.group(1)
+            num = m.group(1).replace(",", "")
             try:
-                return float(num.replace(",", "")), m.group(0).strip()
+                val = float(num)
             except Exception:
                 continue
+            if val <= 0:
+                continue
+            raw = m.group(0).strip()
+            i = m.start(1) - m.start(0)
+            if i > 0 and raw[i - 1] in "￥¥":
+                raw = raw[i - 1:]
+            else:
+                raw = raw[i:]
+            return val, raw
     return None, ""
 
 
@@ -227,14 +253,9 @@ def analyze(text, name=""):
     seller = _extract_party(t, ("销售方", "销货方", "开票方", "seller"))
     buyer = _extract_party(t, ("购买方", "购货方", "付款方", "buyer"))
     invoice_type = ""
-    low = t.lower()
     for label, keys in _TYPE_RULES:
-        if isinstance(keys, tuple):
-            if any(k in t for k in keys):
-                invoice_type = label
-                break
-        elif keys in t or keys in low:
-            invoice_type = keys
+        if any(k in t for k in keys):
+            invoice_type = label
             break
 
     # 置信度：关键词 + 关键字段加权，金额冲突显著减分
@@ -289,21 +310,29 @@ def analyze(text, name=""):
     }
 
 
-def scan_files(paths, extractor, limit=2000):
-    """批量扫描：extractor(path) -> (text, source)。返回 record 列表（仅发票或疑似）。"""
-    out = []
-    seen = set()
+def scan_files(paths, extractor, limit=2000, stats=None):
+    """批量扫描：extractor(path) -> (text, source)。返回 record 列表（仅发票或疑似）。
+
+    limit 限制的是「实际处理的文件数」而非命中结果的条数；超出部分跳过，
+    并在 stats（可选 dict）里写入 total / processed / truncated，便于调用方提示。
+    """
+    uniq, seen = [], set()
     for p in paths or []:
         if not p or p in seen:
             continue
         seen.add(p)
-        if len(out) >= limit:
-            break
+        uniq.append(p)
+    batch = uniq[:limit] if limit and limit > 0 else uniq
+    if stats is not None:
+        stats.update({"total": len(uniq), "processed": len(batch),
+                      "truncated": len(uniq) > len(batch)})
+    out = []
+    for p in batch:
         try:
             text, source = extractor(p)
         except Exception:
             text, source = "", ""
-        rec = analyze(text or "", os.path.basename(p) if False else "")
+        rec = analyze(text or "", "")
         # name 交给调用方按 path 填充更准确，这里用 basename 兜底
         rec["name"] = _basename(p)
         rec["path"] = p
