@@ -149,7 +149,8 @@ def run_web_server():
     wd = web_base_dir()
     if wd not in sys.path:
         sys.path.insert(0, wd)
-    for name in ("i18n", "vault", "wechat_manager", "content_index"):
+    for name in ("i18n", "vault", "invoice", "share", "wechat_manager",
+                 "content_index"):
         sys.modules.pop(name, None)
     script = web_script()
     if not os.path.isfile(script):

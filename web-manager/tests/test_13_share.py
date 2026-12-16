@@ -285,6 +285,92 @@ class TestShareZipBackend(unittest.TestCase):
                 self.assertRegex(z.namelist()[0], r"^\d{8}-a\.pdf$")
 
 
+class TestShareHistory(unittest.TestCase):
+    def test_share_records_history_and_list(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("文档/合同.pdf", b"CONTRACT", base=sb.dest)
+            r = m.share_zip([p], template="[原名]")
+            self.assertTrue(r["ok"], r)
+            d = m.share_list()
+            self.assertTrue(d["ok"])
+            self.assertEqual(len(d["items"]), 1)
+            it = d["items"][0]
+            self.assertEqual(it["path"], os.path.abspath(r["path"]))
+            self.assertEqual(it["n"], 1)
+            self.assertEqual(it["bytes"], os.path.getsize(r["path"]))
+            self.assertFalse(it["encrypted"])
+            self.assertTrue(it["recorded"])
+            self.assertTrue(it["time"])
+
+    def test_manual_zip_in_share_dir_is_listed_and_inspected(self):
+        with Sandbox() as sb:
+            os.makedirs(m.SHARE_DIR, exist_ok=True)
+            zp = os.path.join(m.SHARE_DIR, "manual.zip")
+            with zipfile.ZipFile(zp, "w") as z:
+                z.writestr("a.txt", "A")
+                z.writestr("b.txt", "B")
+            d = m.share_list()
+            self.assertEqual(len(d["items"]), 1)
+            it = d["items"][0]
+            self.assertEqual(it["name"], "manual.zip")
+            self.assertEqual(it["n"], 2)
+            self.assertFalse(it["encrypted"])
+            self.assertFalse(it["recorded"])
+
+    def test_custom_dest_listed_via_history(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            dest = os.path.join(sb.tmp, "custom shares")
+            r = m.share_zip([p], dest=dest)
+            self.assertTrue(r["ok"], r)
+            d = m.share_list()
+            self.assertEqual([x["path"] for x in d["items"]],
+                             [os.path.abspath(r["path"])])
+
+    @unittest.skipUnless(sh.pyzipper_module() is not None, "pyzipper 未安装")
+    def test_encrypted_zip_listed_as_encrypted(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            r = m.share_zip([p], password="123456")
+            self.assertTrue(r["ok"], r)
+            it = m.share_list()["items"][0]
+            self.assertTrue(it["encrypted"])
+
+    def test_delete_moves_to_recycle_and_removes_history(self):
+        with Sandbox() as sb:
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            r = m.share_zip([p])
+            res = m.share_delete(r["path"])
+            self.assertTrue(res["ok"], res)
+            self.assertFalse(os.path.exists(r["path"]))
+            self.assertTrue(os.path.exists(
+                os.path.join(sb.recycle, os.path.basename(r["path"]))))
+            self.assertEqual(m.share_list()["items"], [])
+            self.assertEqual(m._share_history_load(), [])
+
+    def test_delete_rejects_unrelated_zip(self):
+        with Sandbox() as sb:
+            z = sb.mkfile("unrelated.zip", b"PK\x05\x06" + b"\x00" * 18, base=sb.tmp)
+            res = m.share_delete(z)
+            self.assertFalse(res["ok"])
+            self.assertTrue(os.path.isfile(z), "不能删除分享目录/历史之外的 ZIP")
+
+    def test_delete_rejects_non_zip_and_traversal(self):
+        with Sandbox() as sb:
+            os.makedirs(m.SHARE_DIR, exist_ok=True)
+            txt = sb.mkfile("note.txt", b"x", base=m.SHARE_DIR)
+            self.assertFalse(m.share_delete(txt)["ok"])
+            self.assertTrue(os.path.isfile(txt))
+            outside = os.path.join(os.path.dirname(m.SHARE_DIR), "escape.zip")
+            with zipfile.ZipFile(outside, "w") as z:
+                z.writestr("x", "1")
+            sneaky = os.path.join(m.SHARE_DIR, "..", "escape.zip")
+            self.assertFalse(m.share_delete(sneaky)["ok"])
+            self.assertTrue(os.path.isfile(outside), "路径穿越逃逸必须被拒绝")
+            self.assertFalse(m.share_delete("")["ok"])
+            self.assertFalse(m.share_delete(None)["ok"])
+
+
 class TestShareApi(unittest.TestCase):
     def setUp(self):
         self.sb = Sandbox()
@@ -381,6 +467,41 @@ class TestShareApi(unittest.TestCase):
         self.assertTrue(d["ok"], d)
         self.assertTrue(os.path.isdir(m.SHARE_DIR), "应创建分享目录")
         self.assertTrue(self.sb.opened or self.sb.popen_calls)
+
+    def test_api_share_list_and_delete(self):
+        st, d = self.sb.api("/api/share/zip",
+                            {"paths": [self.file], "template": "[原名]"})
+        self.assertTrue(d["ok"], d)
+        st, lst = self.sb.api("/api/share/list")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(lst["items"]), 1)
+        path = lst["items"][0]["path"]
+        st, res = self.sb.api("/api/share/delete", {"path": path})
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(os.path.exists(path))
+        st, lst = self.sb.api("/api/share/list")
+        self.assertEqual(lst["items"], [])
+
+    def test_api_share_delete_requires_csrf(self):
+        import http.client
+        st, d = self.sb.api("/api/share/zip", {"paths": [self.file]})
+        path = d["path"]
+        body = json.dumps({"path": path}).encode("utf-8")
+        c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
+        c.putrequest("POST", "/api/share/delete", skip_host=True,
+                     skip_accept_encoding=True)
+        c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Content-Length", str(len(body)))
+        c.putheader("X-CSRF-Token", "forged")
+        c.endheaders(body)
+        r = c.getresponse()
+        r.read()
+        status = r.status
+        c.close()
+        self.assertEqual(status, 403)
+        self.assertTrue(os.path.exists(path), "伪造令牌不得删除文件")
 
 
 if __name__ == "__main__":

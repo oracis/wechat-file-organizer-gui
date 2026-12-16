@@ -52,6 +52,10 @@ BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "
 BACKUP_INDEX_LOCK = threading.Lock()
 # v2.8 打包分享：生成的 ZIP 默认落此目录，便于发送；不动源文件
 SHARE_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "shares")
+# 分享历史：记录生成过的 ZIP（含自定义保存位置），供「分享记录」列表展示与清理
+SHARE_HISTORY = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer",
+                             "share_history.json")
+SHARE_HISTORY_LOCK = threading.RLock()
 # 自动归档规则（P2）：规则配置本地持久化，命中后复制源文件到归档子目录
 RULES_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "rules.json")
 # v2.6 加密保险箱：清单与密文存此目录；密钥仅内存驻留，不落盘
@@ -1532,6 +1536,165 @@ def backup_create(paths, dest="", template="", keep_rel=False):
             "failed": failed, "dest": dest, "bytes": manifest["bytes"]}
 
 
+# ---------------- v2.8: 分享历史 / 清理 ----------------
+def _share_history_load():
+    """读取分享历史；容错返回列表。调用方需持 SHARE_HISTORY_LOCK。"""
+    try:
+        if os.path.isfile(SHARE_HISTORY):
+            with open(SHARE_HISTORY, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list):
+                return [x for x in d if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _share_history_save(items):
+    try:
+        d = os.path.dirname(SHARE_HISTORY)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = SHARE_HISTORY + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, SHARE_HISTORY)
+        return True
+    except Exception:
+        return False
+
+
+def _share_history_add(entry):
+    """追加一条分享历史（同一路径覆盖旧记录），只保留最近 500 条。"""
+    try:
+        ap = os.path.abspath(str(entry.get("path", "")))
+        if not ap:
+            return
+        entry = dict(entry, path=ap)
+        with SHARE_HISTORY_LOCK:
+            items = [x for x in _share_history_load()
+                     if os.path.abspath(str(x.get("path", ""))) != ap]
+            items.append(entry)
+            _share_history_save(items[-500:])
+    except Exception:
+        pass
+
+
+def _share_history_remove(path):
+    try:
+        ap = os.path.abspath(str(path))
+        with SHARE_HISTORY_LOCK:
+            items = _share_history_load()
+            keep = [x for x in items
+                    if os.path.abspath(str(x.get("path", ""))) != ap]
+            if len(keep) != len(items):
+                _share_history_save(keep)
+    except Exception:
+        pass
+
+
+def _zip_meta(path, fallback=None):
+    """读取 ZIP 的文件数与是否加密；读不了时退回历史记录里的值。"""
+    fb = fallback if isinstance(fallback, dict) else {}
+    n = fb.get("n")
+    enc = fb.get("encrypted")
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            n = len(infos)
+            enc = any(bool(i.flag_bits & 0x1) for i in infos)
+    except Exception:
+        pass
+    return n, (None if enc is None else bool(enc))
+
+
+def share_list():
+    """列出可管理的分享包：默认分享目录内的 ZIP + 分享历史中仍存在的 ZIP。
+
+    时间/大小取文件当前状态，文件数/是否加密直接读 ZIP 判断；按时间倒序。
+    """
+    by_path = {}
+    with SHARE_HISTORY_LOCK:
+        hist = _share_history_load()
+    for x in hist:
+        p = x.get("path")
+        if isinstance(p, str) and p:
+            ap = os.path.abspath(p)
+            if os.path.isfile(ap):
+                by_path[ap] = x
+    try:
+        if os.path.isdir(SHARE_DIR):
+            for fn in os.listdir(SHARE_DIR):
+                if not fn.lower().endswith(".zip"):
+                    continue
+                ap = os.path.abspath(os.path.join(SHARE_DIR, fn))
+                if os.path.isfile(ap) and ap not in by_path:
+                    by_path[ap] = {}
+    except Exception:
+        pass
+    items = []
+    for ap, meta in by_path.items():
+        try:
+            st = os.stat(ap)
+        except Exception:
+            continue
+        n, enc = _zip_meta(ap, meta)
+        items.append({
+            "path": ap, "name": os.path.basename(ap),
+            "n": n, "bytes": st.st_size,
+            "mtime": st.st_mtime,
+            "time": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            "encrypted": enc,
+            "dest": os.path.dirname(ap),
+            "recorded": bool(meta),
+        })
+    items.sort(key=lambda x: (x.get("mtime") or 0), reverse=True)
+    return {"ok": True, "items": items}
+
+
+def _share_in_scope(path):
+    """只允许管理默认分享目录内或分享历史里的 ZIP，避免成为任意文件删除接口。"""
+    ap = os.path.abspath(path)
+    try:
+        real = os.path.realpath(ap)
+        base = os.path.realpath(SHARE_DIR)
+        if real.lower().startswith(base.lower() + os.sep):
+            return True
+    except Exception:
+        pass
+    with SHARE_HISTORY_LOCK:
+        hist = _share_history_load()
+    for x in hist:
+        p = x.get("path")
+        if not isinstance(p, str) or not p:
+            continue
+        try:
+            if os.path.realpath(os.path.abspath(p)) == os.path.realpath(ap):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def share_delete(path):
+    """删除分享包：移入系统回收站（可恢复），并同步清理分享历史。"""
+    if not isinstance(path, str) or not path.strip():
+        return {"ok": False, "error": _v2t("v2.share_bad_path")}
+    ap = os.path.abspath(path)
+    if not ap.lower().endswith(".zip") or not os.path.isfile(ap) \
+            or not _share_in_scope(ap):
+        return {"ok": False, "error": _v2t("v2.share_bad_path")}
+    ok, fails = to_recycle_bin([ap])
+    if not fails:
+        _share_history_remove(ap)
+    write_report("share_delete", [], fails, {"path": ap})
+    track_event("share_delete", n=1 if not fails else 0, failed=len(fails))
+    res = {"ok": not fails, "n": 1 if not fails else 0, "failed": fails}
+    if fails:
+        res["error"] = str(fails[0][1]) if len(fails[0]) > 1 else _v2t("web.err_fail")
+    return res
+
+
 def share_zip(paths, dest="", name="", template="", keep_rel=False, password=""):
     """v2.8 打包分享：把勾选的已整理副本打成一个 ZIP，便于发送。
 
@@ -1587,6 +1750,14 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
     res = share.build_zip(valid, out_path, names=names, rels=rels, password=password)
     res.setdefault("dest", dest)
     if res.get("ok"):
+        _share_history_add({
+            "path": res.get("path") or out_path,
+            "name": os.path.basename(res.get("path") or out_path),
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "n": res.get("n", 0), "bytes": res.get("bytes", 0),
+            "encrypted": bool(res.get("encrypted")),
+            "dest": dest,
+        })
         write_report("share", [{"path": x["path"], "size": x["size"]} for x in res["files"]],
                      res.get("failed", []), {"zip": out_path, "encrypted": res["encrypted"]})
         track_event("share", n=res["n"], failed=len(res.get("failed", [])),
@@ -2374,6 +2545,10 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   <div class="tools"><button id="bakload" data-i18n="v2.backup_reload">刷新列表</button><span class="count" id="bakstat"></span></div>
   <div class="tw"><table><thead><tr><th data-i18n="v2.backup_time">备份时间</th><th data-i18n="v2.backup_files">文件</th><th data-i18n="col.size">大小</th><th data-i18n="v2.backup_tpl">命名模板</th><th data-i18n="v2.path">位置</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="baklist"></tbody></table></div>
   <div class="empty" id="bakempty" data-i18n="v2.backup_empty">暂无备份记录</div>
+  <h3 class="sech" data-i18n="v2.share_history">分享记录</h3>
+  <div class="tools"><button id="sharehistload" data-i18n="v2.share_reload">刷新列表</button><span class="count" id="sharestat"></span></div>
+  <div class="tw"><table><thead><tr><th data-i18n="v2.share_col_time">打包时间</th><th data-i18n="col.name">文件名</th><th data-i18n="v2.share_col_files">文件数</th><th data-i18n="col.size">大小</th><th data-i18n="v2.share_col_enc">加密</th><th data-i18n="v2.path">位置</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="sharelist"></tbody></table></div>
+  <div class="empty" id="shareempty" data-i18n="v2.share_history_empty">暂无分享包，打包后会显示在这里</div>
 </div>
 
 <div class="pane" id="pg">
@@ -3245,11 +3420,45 @@ document.getElementById('sharego').onclick=function(){
     if(!d.ok){toast(d.warning_code==='need_pyzipper'?T('v2.share_nopwd'):(d.error||T('web.err_fail')));return}
     closeShareModal();
     toast(T('v2.share_done',{n:d.n}));
+    loadShareHist();
     if(confirm(T('v2.share_locate_q')))post('/api/reveal',{path:d.path},function(z){
       if(!z.ok)toast(z.error||T('web.err_locate'));
     });
   },done);
 };
+// 分享记录 / 清理：列出默认分享目录与历史中的 ZIP，支持定位与删除（移入回收站）
+var SHARELIST=[];
+function renderShareHist(){
+  var tb=document.getElementById('sharelist'),empty=document.getElementById('shareempty');
+  if(!tb)return;
+  var items=SHARELIST||[];
+  tb.innerHTML=items.map(function(x,i){
+    var enc=x.encrypted===true?T('v2.share_enc_yes'):(x.encrypted===false?T('v2.share_enc_no'):'—');
+    var n=(typeof x.n==='number')?x.n:'—';
+    var loc=(x.dest||'').split(/[\\/]/).pop()||x.dest||'';
+    return '<tr><td class="mut">'+esc(x.time||'')+'</td><td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td>'+
+      '<td class="mut num">'+esc(String(n))+'</td><td class="mut num">'+fmt(x.bytes||0)+'</td><td class="mut">'+esc(enc)+'</td>'+
+      '<td class="mut" title="'+esc(x.dest||'')+'">'+esc(loc)+'</td>'+
+      '<td class="act"><button data-so="'+i+'">'+esc(T('v2.share_locate'))+'</button> <button data-sx="'+i+'">'+esc(T('v2.share_delete'))+'</button></td></tr>';
+  }).join('');
+  empty.style.display=items.length?'none':'block';
+  document.getElementById('sharestat').textContent=items.length?T('v2.share_count',{n:items.length}):'';
+}
+function loadShareHist(){api('/api/share/list',function(d){SHARELIST=d.items||[];renderShareHist()})}
+document.getElementById('sharehistload').onclick=loadShareHist;
+document.getElementById('sharelist').addEventListener('click',function(e){
+  var items=SHARELIST||[];
+  var o=e.target.closest('[data-so]'),x=e.target.closest('[data-sx]');
+  if(o){var it=items[+o.dataset.so];if(it)post('/api/reveal',{path:it.path},function(z){if(!z.ok)toast(z.error||T('web.err_locate'))});return}
+  if(x){
+    var it2=items[+x.dataset.sx];if(!it2)return;
+    if(!confirm(T('v2.share_delete_confirm',{name:it2.name})))return;
+    post('/api/share/delete',{path:it2.path},function(d){
+      if(!d.ok){toast(d.error||T('web.err_fail'));return}
+      toast(T('v2.share_deleted'));loadShareHist();
+    });
+  }
+});
 
 // ---- 自动归档规则（按人/群、类型、时间）----
 var RULELIST=[],RULEEDIT=null,RULEPREVID='';
@@ -3705,6 +3914,7 @@ loadSenders();
 loadTags();
 loadIndexStatus();
 loadBackup();
+loadShareHist();
 loadRules();
 loadVault();
 loadInvoices();
@@ -3940,6 +4150,20 @@ V2_STRINGS = {
     "v2.share_working": {"zh": "正在打包…", "en": "Packing…"},
     "v2.share_truncated": {"zh": "已选 {total} 个，单次最多打包 500 个，将只打包前 {n} 个。", "en": "{total} selected; a single ZIP holds at most 500 files, so only the first {n} will be packed."},
     "v2.share_open_dir": {"zh": "打开分享目录", "en": "Open share folder"},
+    "v2.share_history": {"zh": "分享记录", "en": "Share history"},
+    "v2.share_history_empty": {"zh": "暂无分享包，打包后会显示在这里", "en": "No share ZIPs yet; created ZIPs will appear here"},
+    "v2.share_reload": {"zh": "刷新列表", "en": "Refresh list"},
+    "v2.share_col_time": {"zh": "打包时间", "en": "Created"},
+    "v2.share_col_files": {"zh": "文件数", "en": "Files"},
+    "v2.share_col_enc": {"zh": "加密", "en": "Encrypted"},
+    "v2.share_enc_yes": {"zh": "AES 加密", "en": "AES encrypted"},
+    "v2.share_enc_no": {"zh": "未加密", "en": "Not encrypted"},
+    "v2.share_locate": {"zh": "打开所在文件夹", "en": "Show in folder"},
+    "v2.share_delete": {"zh": "删除", "en": "Delete"},
+    "v2.share_delete_confirm": {"zh": "删除分享包「{name}」？将移入回收站。", "en": "Delete share ZIP \"{name}\"? It will be moved to the Recycle Bin."},
+    "v2.share_deleted": {"zh": "分享包已移入回收站", "en": "Share ZIP moved to the Recycle Bin"},
+    "v2.share_count": {"zh": "共 {n} 个分享包", "en": "{n} share ZIP(s)"},
+    "v2.share_bad_path": {"zh": "只能删除分享目录或分享历史中的 ZIP 文件", "en": "Only ZIP files in the share folder or share history can be deleted"},
     "v2.share_no_valid": {"zh": "没有可打包的已整理文件", "en": "No organized files available to pack"},
     "v2.share_err_read": {"zh": "读取文件信息失败", "en": "Failed to read file information"},
     "v2.share_pwd_tip": {"zh": "AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。加密组件缺失时会直接报错，不会生成无密码包。", "en": "AES-encrypted ZIP; the password is not stored, so keep it safe. Recipients need an AES-capable tool such as 7-Zip or WinRAR. If the encryption component is missing, creation fails and never falls back to an unencrypted ZIP."},
@@ -4198,6 +4422,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "reports": list_reports()})
         if path == "/api/backup/list":
             return self.send_json({"items": backup_list()})
+        if path == "/api/share/list":
+            return self.send_json(share_list())
         if path == "/api/vault/status":
             return self.send_json(_vault().status())
         if path == "/api/vault/list":
@@ -4483,6 +4709,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "path": SHARE_DIR})
             except Exception as e:
                 return self.send_json({"ok": False, "error": str(e)})
+        if path == "/api/share/delete":
+            return self.send_json(share_delete(str(data.get("path", "") or "")))
         if path == "/api/rules/preview":
             return self.send_json(rule_preview(rule=data))
         if path == "/api/rules/save":

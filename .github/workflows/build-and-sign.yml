@@ -49,10 +49,13 @@ jobs:
 
       - name: Build EXE (PyInstaller --onefile --windowed)
         # 排除 numpy（Pillow 间接依赖，本工具不用，可省约 12MB）
+        # Web 管理器由 runpy 运行时加载，需 --paths + --hidden-import wechat_manager 让 PyInstaller 分析其依赖
         run: >
           pyinstaller --onefile --windowed --name WeChatFileOrganizer
           --distpath dist
           --add-data "web-manager;web-manager"
+          --paths "web-manager"
+          --hidden-import wechat_manager
           --hidden-import pyzipper
           --exclude-module numpy
           --exclude-module PIL.ImageQt
@@ -138,10 +141,13 @@ jobs:
 
       - name: Build .app (PyInstaller --windowed)
         # macos-latest 是 Apple Silicon (arm64)；PyInstaller 产物为 .app
+        # Web 管理器由 runpy 运行时加载，需 --paths + --hidden-import wechat_manager 让 PyInstaller 分析其依赖
         run: >
           pyinstaller --windowed --name WeChatFileOrganizer
           --distpath dist
           --add-data "web-manager:web-manager"
+          --paths "web-manager"
+          --hidden-import wechat_manager
           --hidden-import pyzipper
           --exclude-module numpy
           --exclude-module PIL.ImageQt

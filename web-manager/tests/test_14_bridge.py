@@ -186,11 +186,16 @@ class TestCmdlineRoute(unittest.TestCase):
         with open(os.path.join(ROOT, "build.bat"), "r", encoding="utf-8") as f:
             bat = f.read()
         self.assertIn('--add-data "web-manager;web-manager"', bat)
+        # Web 管理器由 runpy 运行时加载，必须显式分析其依赖（否则打包后缺 webbrowser 等标准库）
+        self.assertIn('--paths "web-manager"', bat)
+        self.assertIn("--hidden-import wechat_manager", bat)
         wf = os.path.join(ROOT, ".github", "workflows", "build-and-sign.yml")
         with open(wf, "r", encoding="utf-8") as f:
             yml = f.read()
         self.assertIn('--add-data "web-manager;web-manager"', yml)   # Windows
         self.assertIn('--add-data "web-manager:web-manager"', yml)   # macOS
+        self.assertEqual(yml.count("\n          --hidden-import wechat_manager"), 2)
+        self.assertEqual(yml.count('--paths "web-manager"\n'), 2)
 
 
 if __name__ == "__main__":

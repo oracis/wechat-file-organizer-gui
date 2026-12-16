@@ -16,7 +16,9 @@ set "CODEBUDDY_SAFE_DELETE_ENABLED=0"
 REM --exclude-module numpy：Pillow 会间接带进 numpy，本工具用不到，排除可省约 12MB
 REM --add-data web-manager：把完整 Web 管理器打进 exe，供桌面「打开完整管理器」按钮调用
 REM --hidden-import pyzipper：share.py 里是 try/except 导入，显式声明确保 AES 加密包能力进 exe
-build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --distpath dist --workpath build\work --add-data "web-manager;web-manager" --hidden-import pyzipper --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageShow main.py
+REM --paths/--hidden-import wechat_manager：Web 管理器由 runpy 在运行时加载，PyInstaller 不会主动分析它的 import；
+REM   显式分析 web-manager/wechat_manager.py 才能把 webbrowser / http.server / zipfile / vault / invoice / share 等依赖打进 exe
+build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --distpath dist --workpath build\work --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy --exclude-module PIL.ImageQt --exclude-module PIL.ImageShow main.py
 echo.
 echo 产物: dist\WeChatFileOrganizer.exe
 pause
