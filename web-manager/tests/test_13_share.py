@@ -265,10 +265,26 @@ class TestShareZipBackend(unittest.TestCase):
             try:
                 os.symlink(secret, link)
             except (OSError, NotImplementedError):
-                self.skipTest("当前环境不允许创建符号链接")
-            self.assertFalse(m._in_archive(link), "指向归档目录外的符号链接必须被拒绝")
+                # Windows 非管理员且未开开发者模式时无权创建符号链接（WinError 1314）。
+                # 目录联接（junction）同样是指向归档目录外的重解析点，且无需特权，
+                # 用它覆盖同一条 realpath 逃逸路径，避免整条用例被跳过。
+                if not sys.platform.startswith("win"):
+                    self.skipTest("当前环境不允许创建符号链接")
+                try:
+                    import _winapi
+                    junction = os.path.join(sb.dest, "link")
+                    _winapi.CreateJunction(sb.src, junction)
+                    link = os.path.join(junction, "secret.txt")
+                except Exception as e:
+                    self.skipTest("当前环境无法创建符号链接或目录联接: %s" % e)
+            self.assertTrue(os.path.isfile(link))
+            # 路径字面上仍在归档目录内，必须靠 realpath 识破
+            self.assertTrue(os.path.abspath(link).lower().startswith(
+                os.path.abspath(sb.dest).lower() + os.sep))
+            self.assertFalse(m._in_archive(link), "指向归档目录外的符号链接/联接必须被拒绝")
             r = m.share_zip([link])
             self.assertFalse(r["ok"])
+            self.assertEqual(sb.read(secret), b"SRC", "源文件绝不能被改动")
 
     def test_keep_rel_structure(self):
         with Sandbox() as sb:
