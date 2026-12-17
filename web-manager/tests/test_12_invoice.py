@@ -156,6 +156,31 @@ class TestAnalyze(unittest.TestCase):
         self.assertEqual(rows[1][0], "发票.pdf")
         self.assertEqual(rows[1][2], "15000.0")
 
+    def test_to_csv_escapes_formula_injection(self):
+        r = {
+            "name": "=HYPERLINK(\"http://evil\")", "is_invoice": True,
+            "amount": 10.5, "date": "+2026-01-01", "number": "@SUM(A1:A2)",
+            "code": "-1+1", "seller": "  =cmd|' /C calc'!A0", "buyer": "正常公司",
+            "type": "电子发票", "confidence": 0.9, "needs_review": False,
+            "suggest_dir": "财务/发票/2026-01", "source": "pdf",
+            "path": "C:/a/发票.pdf",
+        }
+        text = iv.to_csv([r])
+        rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+        row = rows[1]
+        self.assertEqual(row[0], "'" + r["name"])
+        self.assertEqual(row[2], "10.5")              # 数值金额不转义
+        self.assertEqual(row[3], "'" + r["date"])
+        self.assertEqual(row[4], "'" + r["number"])
+        self.assertEqual(row[5], "'" + r["code"])
+        self.assertEqual(row[6], "'" + r["seller"])
+        self.assertEqual(row[7], "正常公司")
+        self.assertEqual(row[13], "C:/a/发票.pdf")
+        # 所有文本单元格都不以公式起始字符开头
+        for cell in row:
+            self.assertNotIn(cell[:1], ("=", "+", "-", "@", "\t", "\r"),
+                             "CSV 单元格存在公式注入风险: %r" % cell)
+
     def test_scan_files(self):
         recs = iv.scan_files(
             ["/fake/a.pdf", "/fake/b.jpg"],

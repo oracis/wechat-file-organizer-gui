@@ -85,6 +85,27 @@ def _verifier(mac_key):
     return hmac.new(mac_key, VERIFIER_TEXT, hashlib.sha256).hexdigest()
 
 
+def _harden_dir(path):
+    """确保临时明文目录仅当前用户可访问（POSIX 0700；Windows 由用户配置目录 ACL 保护）。"""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
+def _create_private_file(path):
+    """以 0600 权限创建（或截断）文件并返回二进制写句柄，防同机其他用户读取临时明文。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name != "nt":
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+    return os.fdopen(fd, "wb")
+
+
 def _now():
     return datetime.now().isoformat(timespec="seconds")
 
@@ -304,8 +325,9 @@ class Vault:
         if not entry:
             return {"ok": False, "error": "文件不存在"}
         try:
-            wd = workdir or os.path.join(tempfile.gettempdir(), "wfm_vault_open")
-            os.makedirs(wd, exist_ok=True)
+            created = workdir is None
+            wd = workdir or tempfile.mkdtemp(prefix="wfm_vault_")
+            _harden_dir(wd)
             safe = self._safe_name(entry.get("name") or fid)
             out = os.path.join(wd, safe)
             self._decrypt_file(self._blob_path(fid), out)
@@ -314,6 +336,13 @@ class Vault:
                     self._opened.append((fid, out, wd))
             return {"ok": True, "path": out, "sha256": entry.get("sha256", "")}
         except Exception as e:
+            try:
+                if os.path.isfile(out):
+                    os.remove(out)
+                if created and os.path.isdir(wd) and not os.listdir(wd):
+                    os.rmdir(wd)
+            except Exception:
+                pass
             return {"ok": False, "error": str(e)}
 
     def export(self, fid, dest_dir):
@@ -411,13 +440,21 @@ class Vault:
         if not hmac.compare_digest(tag, expect):
             raise ValueError("认证失败（数据被篡改或密钥错误）")
         tmp = dst + ".wfmtmp"
-        with open(src, "rb") as fi, open(tmp, "wb") as fo:
-            fi.seek(48)
-            counter = 0
-            for block in iter(lambda: fi.read(CHUNK), b""):
-                fo.write(chacha20_xor(enc_key, counter, nonce, block))
-                counter = (counter + (len(block) + 63) // 64) & _M
-        os.replace(tmp, dst)
+        try:
+            with open(src, "rb") as fi, _create_private_file(tmp) as fo:
+                fi.seek(48)
+                counter = 0
+                for block in iter(lambda: fi.read(CHUNK), b""):
+                    fo.write(chacha20_xor(enc_key, counter, nonce, block))
+                    counter = (counter + (len(block) + 63) // 64) & _M
+            os.replace(tmp, dst)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     # ---------- 工具 ----------
     @staticmethod

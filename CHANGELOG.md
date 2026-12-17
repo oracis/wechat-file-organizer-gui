@@ -12,6 +12,11 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.9.1 安全修复（技能市场扫描项）**：
+  - **回环服务访问令牌（T05）**：`web-manager/wechat_manager.py` 原本只绑定 `127.0.0.1` 并做 Host/Origin/CSRF 校验，但部分系统（如 Windows）上回环端口对本机其他账号同样可达。现启动时生成本次会话的随机访问令牌：浏览器首次用 `?token=...` 引导，服务端校验后写入 `HttpOnly; SameSite=Strict` Cookie 并 302 去掉地址栏令牌；除免令牌的极简健康检查 `/api/health` 外，所有 GET/POST 接口无有效令牌一律 401（常量时间比较）。令牌同时以 0600 权限写入 `~/.wechat_file_organizer/web.token`，`web_bridge.py` 在服务已运行时读取它拼到打开地址，`probe()` 改探 `/api/health`；服务正常退出时清理自己的令牌文件。
+  - **保险箱临时明文权限（T09）**：`vault.py` 的 `open()` 默认不再复用固定共享临时目录，改为每次随机创建 0700 私有目录；解密临时文件与写入用 `os.open(..., 0o600)` 创建（POSIX 再做 `chmod/fchmod 0600`），失败时清理临时文件与空目录，锁定/删除时继续清理。
+  - **发票 CSV 公式注入（T09）**：`invoice.py` 的 `to_csv()` 对第三方字段（文件名、发票号、购销方等）做转义——以 `=`/`+`/`-`/`@`（含前导空白后）或制表/回车开头的文本单元格前加单引号，避免 Excel/WPS 当公式执行；金额等数值字段不受影响。
+  - **文案与行为一致（TP4）**：`SKILL.md` 与 `manifest.yaml` 明确区分——命令行 `organize.py` 只做复制与系统回收站移动、不调用永久删除接口；Web 管理器另有需用户二次确认的「永久删除/清空回收站」与保险箱条目删除，仅作用于应用自己的回收站/保险箱副本，不触碰微信源文件。版本号升至 2.9.1。
 - **同源防护**：本地 Web 服务只接受回环 `Host`（防 DNS rebinding），带 `Origin` 的请求必须与本机同源；所有写操作强制 `Content-Type: application/json` 且校验随机 `X-CSRF-Token`（启动时生成、注入首页）。跨站请求、`Origin: null`、伪造令牌一律 403，非 JSON 写请求 415。此前任意网页可跨站触发删除、备份、移动目录等特权文件操作。
 - **HTML 注入**：前端 `esc()` 原先用 `textContent/innerHTML` 转义，不处理引号，文件名含 `"` 时可逃逸属性注入事件处理器；改为显式转义 `& < > " '`。
 - **预览沙箱**：`/api/preview` 的所有响应（含 Range 206）加 `Content-Security-Policy: sandbox; default-src 'none'` 与 `X-Content-Type-Options: nosniff`。微信收到的 HTML/SVG 在预览时无法再于 `127.0.0.1:8765` 这个特权源下执行脚本——否则它能读首页拿到 CSRF 令牌、继而调用删除/备份等特权接口。首页另加 `X-Frame-Options: DENY` 与限制外连的 CSP（`connect-src 'self'`、`frame-ancestors 'none'`）。

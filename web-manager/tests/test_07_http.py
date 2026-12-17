@@ -459,10 +459,12 @@ class TestStatsApi(HttpCase):
 class TestSameOriginGuard(HttpCase):
     """同源防护：跨站请求、DNS rebinding、无令牌写操作都必须被拒。"""
 
-    def raw(self, method, path, headers, body=b""):
+    def raw(self, method, path, headers, body=b"", auth=True):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
         c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        if auth and not any(k.lower() == "cookie" for k in headers):
+            c.putheader("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
         for k, v in headers.items():
             c.putheader(k, v)
         c.endheaders(body)
@@ -546,6 +548,80 @@ class TestSameOriginGuard(HttpCase):
         self.assertEqual(st, 200)
         st, data = self.sb.api("/api/trash", {"paths": []})
         self.assertTrue(data["ok"])
+
+    # ---- v2.9.1 访问令牌：同机其他账号也不能直接访问回环端口 ----
+    def test_health_endpoint_is_public_and_minimal(self):
+        import json as _json
+        st, body = self.raw("GET", "/api/health", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+        }, auth=False)
+        self.assertEqual(st, 200)
+        data = _json.loads(body.decode("utf-8"))
+        self.assertEqual(data.get("ok"), True)
+        self.assertNotIn("dest", data)
+        self.assertNotIn("source_dirs", data)
+
+    def test_get_without_token_rejected(self):
+        st, body = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+        }, auth=False)
+        self.assertEqual(st, 401)
+        self.assertIn(b"token", body.lower())
+        st, _b = self.raw("GET", "/", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+        }, auth=False)
+        self.assertEqual(st, 401)
+
+    def test_post_without_access_token_rejected(self):
+        st, body = self.raw("POST", "/api/trash", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": m.CSRF_TOKEN,
+            "Content-Length": "13",
+        }, b'{"paths":[]}', auth=False)
+        self.assertEqual(st, 401)
+
+    def test_wrong_token_rejected(self):
+        st, _b = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Cookie": "wfom_session=forged",
+        }, auth=False)
+        self.assertEqual(st, 401)
+        st, _b = self.raw("GET", "/api/files?token=forged", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+        }, auth=False)
+        self.assertEqual(st, 401)
+
+    def test_bootstrap_token_sets_httponly_cookie_and_redirects(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
+        c.putrequest("GET", "/?token=" + m.ACCESS_TOKEN,
+                     skip_host=True, skip_accept_encoding=True)
+        c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
+        c.endheaders()
+        r = c.getresponse()
+        r.read()
+        hd = {k.lower(): v for k, v in r.getheaders()}
+        c.close()
+        self.assertEqual(r.status, 302)
+        self.assertEqual(hd.get("location"), "/")
+        sc = hd.get("set-cookie", "")
+        self.assertIn("wfom_session=" + m.ACCESS_TOKEN, sc)
+        self.assertIn("HttpOnly", sc)
+        self.assertIn("SameSite=Strict", sc)
+
+    def test_token_file_saved_private_and_cleared(self):
+        import stat
+        m.save_access_token("tok-abc")
+        with open(m.TOKEN_PATH, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "tok-abc")
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(m.TOKEN_PATH).st_mode), 0o600)
+        m.save_access_token("tok-other")
+        m.clear_access_token("tok-abc")          # 不匹配的令牌不删
+        self.assertTrue(os.path.exists(m.TOKEN_PATH))
+        m.clear_access_token("tok-other")
+        self.assertFalse(os.path.exists(m.TOKEN_PATH))
 
 
 if __name__ == "__main__":

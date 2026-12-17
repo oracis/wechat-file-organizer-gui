@@ -31,7 +31,7 @@ import wechat_manager as m  # noqa: E402
 PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
-    "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY",
+    "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
 )
 
 # 导入时的初始任务状态，用于每个用例前重置
@@ -105,6 +105,7 @@ class Sandbox:
             "INVOICE_PATH": os.path.join(self.state, "invoices.json"),
             "SHARE_DIR": os.path.join(self.state, "shares"),
             "SHARE_HISTORY": os.path.join(self.state, "share_history.json"),
+            "TOKEN_PATH": os.path.join(self.state, "web.token"),
         }
         for name, value in mapping.items():
             self._attr_backup[name] = getattr(m, name)
@@ -225,6 +226,8 @@ class Sandbox:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body,
                                      method=method or ("POST" if body is not None else "GET"))
+        # v2.9.1：回环服务要求会话令牌；测试默认携带有效 Cookie
+        req.add_header("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
         if body is not None:
             req.add_header("Content-Type", "application/json")
             req.add_header("X-CSRF-Token", m.CSRF_TOKEN)

@@ -349,6 +349,16 @@ def _basename(p):
     return str(p).replace("\\", "/").rstrip("/").split("/")[-1]
 
 
+def _csv_safe(v):
+    """防止表格公式注入：第三方字段以 = + - @ 或制表/回车开头时加单引号转义。"""
+    if not isinstance(v, str) or not v:
+        return v
+    stripped = v.lstrip(" \t\r\n\ufeff")
+    if stripped[:1] in ("=", "+", "-", "@") or v[:1] in ("\t", "\r"):
+        return "'" + v
+    return v
+
+
 def to_csv(records):
     """records → CSV 文本（带 BOM 头便于 Excel 打开）。"""
     import csv
@@ -359,12 +369,12 @@ def to_csv(records):
                 "销售方", "购买方", "发票类型", "置信度", "需人工核对",
                 "建议归档", "来源类型", "路径"])
     for r in records or []:
-        w.writerow([
+        w.writerow([_csv_safe(v) for v in (
             r.get("name", ""), "是" if r.get("is_invoice") else "否",
             "" if r.get("amount") is None else r.get("amount"),
             r.get("date", ""), r.get("number", ""), r.get("code", ""),
             r.get("seller", ""), r.get("buyer", ""), r.get("type", ""),
             r.get("confidence", 0), "是" if r.get("needs_review") else "否",
             r.get("suggest_dir", ""), r.get("source", ""), r.get("path", ""),
-        ])
+        )])
     return "\ufeff" + buf.getvalue()

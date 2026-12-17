@@ -422,6 +422,7 @@ class TestShareApi(unittest.TestCase):
         c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
         c.putrequest("POST", "/api/share/zip", skip_host=True, skip_accept_encoding=True)
         c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
+        c.putheader("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
         c.putheader("Content-Type", "application/json")
         c.putheader("Content-Length", str(len(body)))
         c.putheader("X-CSRF-Token", "forged")
@@ -508,6 +509,7 @@ class TestShareApi(unittest.TestCase):
         c.putrequest("POST", "/api/share/delete", skip_host=True,
                      skip_accept_encoding=True)
         c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
+        c.putheader("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
         c.putheader("Content-Type", "application/json")
         c.putheader("Content-Length", str(len(body)))
         c.putheader("X-CSRF-Token", "forged")

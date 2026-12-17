@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import hashlib
+import stat
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -178,6 +179,25 @@ class TestVaultCore(unittest.TestCase):
         self.assertGreaterEqual(r["cleaned"], 1)
         self.assertFalse(os.path.exists(res["path"]), "锁定后必须删除临时明文")
         self.assertFalse(os.path.isdir(wd), "空的工作目录也应清理")
+
+    def test_open_default_temp_is_private_and_cleaned(self):
+        # v2.9.1：默认解密目录改为每次随机的私有目录（0700），不再复用共享固定目录
+        self.v.init("secret123")
+        p = self._mk("机密.txt", b"PRIVATE-BODY")
+        self.v.add([p])
+        fid = self.v.list()["items"][0]["id"]
+        res = self.v.open(fid)
+        self.assertTrue(res["ok"], res)
+        path = res["path"]
+        wd = os.path.dirname(path)
+        self.assertNotEqual(os.path.basename(wd), "wfm_vault_open")
+        self.assertTrue(os.path.basename(wd).startswith("wfm_vault_"))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(wd).st_mode), 0o700)
+        self.v.lock()
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(wd))
 
     def test_delete_cleans_opened_plaintext(self):
         self.v.init("secret123")

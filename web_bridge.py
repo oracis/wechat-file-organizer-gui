@@ -53,9 +53,9 @@ def main_script():
 def probe(url=None, opener=None, timeout=0.8):
     """探测 Web 服务是否健康在跑。返回 True/False。
 
-    GET /api/config 为只读端点，返回 JSON 且含 ``dest`` 字段即视为服务就绪。
+    GET /api/health 是唯一免令牌的只读健康检查端点，返回含 ``ok: true`` 的 JSON。
     """
-    url = url or (server_url() + "api/config")
+    url = url or (server_url() + "api/health")
     import urllib.request
     fn = opener or urllib.request.urlopen
     resp = None
@@ -70,7 +70,7 @@ def probe(url=None, opener=None, timeout=0.8):
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "ignore")
         data = json.loads(raw)
-        return isinstance(data, dict) and "dest" in data
+        return isinstance(data, dict) and data.get("ok") is True
     except Exception:
         return False
     finally:
@@ -79,6 +79,21 @@ def probe(url=None, opener=None, timeout=0.8):
                 resp.close()
             except Exception:
                 pass
+
+
+def token_path():
+    """Web 管理器写入的会话令牌文件（仅当前用户可读写）。"""
+    return os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "web.token")
+
+
+def read_token():
+    """读取正在运行的 Web 管理器令牌；不存在或不可读时返回 None。"""
+    try:
+        with open(token_path(), "r", encoding="utf-8") as f:
+            tok = f.read().strip()
+        return tok or None
+    except OSError:
+        return None
 
 
 def build_launch_cmd():
@@ -126,16 +141,22 @@ def launch(opener=None, popen=None, wait=8.0, sleep=0.25, url=None):
 
 
 def open_full_manager(opener=None, popen=None, browser=None, url=None,
-                      wait=8.0, sleep=0.0):
+                      wait=8.0, sleep=0.0, token_reader=None):
     """GUI 按钮入口：确保服务运行并打开浏览器。返回 (ok, detail)。
 
     Web 服务自身启动时会开一次浏览器；只有探测到"服务本就在跑"时才由这里
-    补开，避免重复开标签页。``sleep`` 供测试加速。
+    补开，避免重复开标签页。服务已运行时从令牌文件读取会话令牌拼到 URL。
+    ``sleep`` 供测试加速。
     """
     ok, detail = launch(opener=opener, popen=popen, wait=wait,
                         sleep=sleep, url=url)
     if ok and detail == "already":
-        (browser or __import__("webbrowser").open)(url or server_url())
+        target = url or server_url()
+        if url is None:
+            tok = (token_reader or read_token)()
+            if tok:
+                target += "?token=" + tok
+        (browser or __import__("webbrowser").open)(target)
     return ok, detail
 
 

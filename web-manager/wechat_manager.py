@@ -15,6 +15,7 @@ import sys
 import re
 import json
 import hashlib
+import hmac
 import shutil
 import zlib
 import zipfile
@@ -28,7 +29,7 @@ import mimetypes
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, urlencode
 from datetime import datetime
 
 import i18n  # 与 GUI 共用同一套语言包（zh / en）
@@ -44,6 +45,12 @@ PORT = 8765
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 # 每次启动随机生成，注入首页后由前端在请求头回传；测试可用环境变量固定。
 CSRF_TOKEN = os.environ.get("WFOM_CSRF_TOKEN") or secrets.token_urlsafe(24)
+# v2.9.1 访问令牌：回环端口在部分系统（如 Windows）对本机其他账号同样可达，
+# 因此除 Host/Origin/CSRF 外，所有接口（健康检查除外）还要求本次会话的随机令牌。
+# 首次用 ?token=... 引导并写入 HttpOnly+SameSite=Strict Cookie；令牌文件仅当前用户可读写，
+# 供桌面桥接在服务已运行时再次打开浏览器。
+ACCESS_TOKEN = os.environ.get("WFOM_ACCESS_TOKEN") or secrets.token_urlsafe(32)
+TOKEN_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "web.token")
 TRASH_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "trash")
 REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "reports")
 # 手动选择性备份（P2）：每个任务一个子目录 + manifest.json，复制副本，不动源文件
@@ -65,6 +72,49 @@ _VAULT_SESSION = {"root": None, "obj": None}   # 按 VAULT_DIR 缓存会话，�
 INVOICE_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "invoices.json")
 INVOICE_LOCK = threading.Lock()
 INVOICE_FILE_LOCK = threading.Lock()
+
+
+def save_access_token(token=None):
+    """把本次会话令牌写入仅当前用户可读写的文件（供桌面桥接复用）。"""
+    token = token or ACCESS_TOKEN
+    try:
+        d = os.path.dirname(TOKEN_PATH)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        if os.name != "nt":
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+        fd = os.open(TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token)
+        if os.name != "nt":
+            try:
+                os.chmod(TOKEN_PATH, 0o600)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def clear_access_token(token=None):
+    """服务退出时只清理属于自己的令牌文件（避免误删新实例的令牌）。"""
+    token = token or ACCESS_TOKEN
+    try:
+        with open(TOKEN_PATH, encoding="utf-8") as f:
+            if f.read().strip() != token:
+                return
+        os.remove(TOKEN_PATH)
+    except Exception:
+        pass
+
+
+def _cookie_token(header):
+    for part in (header or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "wfom_session":
+            return v.strip()
+    return ""
 
 
 def _vault():
@@ -708,28 +758,69 @@ def _xml_plain(data):
         return re.sub(r"<[^>]+>", " ", s)
 
 
+def _zip_read_capped(z, name, limit):
+    """读取 ZIP 成员但最多 limit 字节，防压缩炸弹耗尽内存。"""
+    if limit <= 0:
+        return b""
+    try:
+        with z.open(name) as f:
+            return f.read(limit)
+    except Exception:
+        return b""
+
+
+MAX_OOXML_PART = 8 * 1024 * 1024     # 单个 OOXML 成员解压上限 8 MiB
+MAX_OOXML_TOTAL = 32 * 1024 * 1024   # 整份 OOXML 解压总上限 32 MiB
+MAX_PDF_INFLATE = 8 * 1024 * 1024    # 单个 PDF 流解压上限 8 MiB
+
+
+def _inflate_capped(data, limit=MAX_PDF_INFLATE):
+    """有界解压（zlib），最多返回 limit 字节；失败时原样返回输入。"""
+    try:
+        return zlib.decompressobj().decompress(data, limit)
+    except Exception:
+        return data
+
+
 def _ooxml_text(path, ext):
-    """从 docx/xlsx/pptx 的 OOXML 包里提取文字，纯标准库。"""
+    """从 docx/xlsx/pptx 的 OOXML 包里提取文字，纯标准库；解压大小有上限。"""
     parts = []
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
+            budget = MAX_OOXML_TOTAL
+
+            def _read(name):
+                nonlocal budget
+                if budget <= 0:
+                    return b""
+                data = _zip_read_capped(z, name, min(MAX_OOXML_PART, budget))
+                budget -= len(data)
+                return data
+
             if ext == "docx":
                 for n in names:
                     if n == "word/document.xml" or n.startswith("word/header") or \
                        n.startswith("word/footer") or n == "word/footnotes.xml":
-                        parts.append(_xml_plain(z.read(n)))
+                        raw_part = _read(n)
+                        if raw_part:
+                            parts.append(_xml_plain(raw_part))
             elif ext == "xlsx":
                 shared = []
                 if "xl/sharedStrings.xml" in names:
-                    root = ET.fromstring(z.read("xl/sharedStrings.xml"))
-                    for si in root:
-                        shared.append("".join(t.text or "" for t in si.iter()
-                                              if t.tag.endswith("}t")))
+                    raw_part = _read("xl/sharedStrings.xml")
+                    if raw_part:
+                        root = ET.fromstring(raw_part)
+                        for si in root:
+                            shared.append("".join(t.text or "" for t in si.iter()
+                                                  if t.tag.endswith("}t")))
                 for n in names:
                     if not (n.startswith("xl/worksheets/sheet") and n.endswith(".xml")):
                         continue
-                    root = ET.fromstring(z.read(n))
+                    raw_part = _read(n)
+                    if not raw_part:
+                        continue
+                    root = ET.fromstring(raw_part)
                     for c in root.iter():
                         if not c.tag.endswith("}c"):
                             continue
@@ -745,7 +836,9 @@ def _ooxml_text(path, ext):
             elif ext == "pptx":
                 for n in sorted(names):
                     if n.startswith("ppt/slides/slide") and n.endswith(".xml"):
-                        parts.append(_xml_plain(z.read(n)))
+                        raw_part = _read(n)
+                        if raw_part:
+                            parts.append(_xml_plain(raw_part))
     except Exception:
         pass
     return "\n".join(p for p in parts if p)
@@ -765,10 +858,7 @@ def _pdf_text(path):
         data = m.group(1)
         if len(data) > 8 * 1024 * 1024:
             continue
-        try:
-            data = zlib.decompress(data)
-        except Exception:
-            pass
+        data = _inflate_capped(data)
         if b"BT" not in data and b"Tj" not in data and b"TJ" not in data:
             continue
         s = data.decode("latin-1", "replace")
@@ -4359,8 +4449,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _session_ok(self):
+        """Cookie 中的会话令牌是否匹配（常量时间比较）。"""
+        got = _cookie_token(self.headers.get("Cookie"))
+        return bool(got) and hmac.compare_digest(got, ACCESS_TOKEN)
+
+    def _access_ok(self):
+        """Cookie 或引导用 ?token= 是否匹配；健康检查端点不需要。"""
+        if self._session_ok():
+            return True
+        qs = parse_qs(urlparse(self.path).query)
+        supplied = (qs.get("token") or [""])[0]
+        return bool(supplied) and hmac.compare_digest(supplied, ACCESS_TOKEN)
+
     def guard(self, need_token=False):
-        """同源防护：拒绝跨站请求、DNS rebinding（Host 非回环）与无令牌写操作。"""
+        """访问与同源防护：仅回环 Host、同源 Origin、有效会话令牌，写操作另需 CSRF 令牌。"""
         host = (self.headers.get("Host") or "").strip().lower()
         if host.startswith("["):
             host = host.split("]")[0] + "]"
@@ -4382,6 +4485,11 @@ class Handler(BaseHTTPRequestHandler):
             if not ok_origin:
                 self.send_plain(403, "forbidden origin")
                 return False
+        if urlparse(self.path).path == "/api/health":
+            return True
+        if not self._access_ok():
+            self.send_plain(401, "access token required")
+            return False
         if need_token:
             if "application/json" not in (self.headers.get("Content-Type") or "").lower():
                 self.send_plain(415, "json body required")
@@ -4399,9 +4507,30 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+        supplied = (qs.get("token") or [""])[0]
+        # 首次访问：?token=... → 写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌
+        if (supplied and not self._session_ok()
+                and hmac.compare_digest(supplied, ACCESS_TOKEN)):
+            if not self.guard():
+                return
+            loc = path
+            rest = [(k, v) for k, vs in qs.items() if k != "token" for v in vs]
+            if rest:
+                loc += "?" + urlencode(rest)
+            self.send_response(302)
+            self.send_header("Set-Cookie",
+                             "wfom_session=%s; HttpOnly; SameSite=Strict; Path=/" % ACCESS_TOKEN)
+            self.send_header("Location", loc)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not self.guard():
             return
-        path = urlparse(self.path).path
+        if path == "/api/health":
+            return self.send_json({"ok": True, "service": "wechat-file-organizer"})
         if path == "/" or path == "/index.html":
             html = HTML.replace("__DESTJS__", json.dumps(dest_dir(), ensure_ascii=False))
             html = html.replace("__BACKUPROOTJS__", json.dumps(BACKUP_DIR, ensure_ascii=False))
@@ -4862,9 +4991,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    save_access_token()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    url = f"http://{HOST}:{PORT}/"
-    print(i18n.t("web.start_title"), url)
+    url = f"http://{HOST}:{PORT}/?token={ACCESS_TOKEN}"
+    print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
     print(i18n.t("web.start_dest"), dest_dir())
     print(i18n.t("web.start_hint"))
     threading.Timer(0.8, lambda: webbrowser.open(url)).start()
@@ -4874,6 +5004,7 @@ def main():
         pass
     finally:
         srv.server_close()
+        clear_access_token()
 
 
 if __name__ == "__main__":

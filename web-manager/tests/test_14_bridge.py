@@ -72,7 +72,7 @@ class TestPaths(unittest.TestCase):
 
 class TestProbe(unittest.TestCase):
     def test_probe_ok(self):
-        body = json.dumps({"dest": "D:\\out", "files": 3})
+        body = json.dumps({"ok": True, "service": "wechat-file-organizer"})
         opener = lambda url, timeout=None: _Resp(200, body)
         self.assertTrue(wb.probe(opener=opener))
 
@@ -80,7 +80,7 @@ class TestProbe(unittest.TestCase):
         opener = lambda url, timeout=None: _Resp(500, "{}")
         self.assertFalse(wb.probe(opener=opener))
 
-    def test_probe_missing_dest(self):
+    def test_probe_missing_ok(self):
         opener = lambda url, timeout=None: _Resp(200, '{"files": 1}')
         self.assertFalse(wb.probe(opener=opener))
 
@@ -94,7 +94,7 @@ class TestProbe(unittest.TestCase):
         self.assertFalse(wb.probe(opener=boom))
 
     def test_probe_closes_response(self):
-        r = _Resp(200, '{"dest": "x"}')
+        r = _Resp(200, '{"ok": true}')
         wb.probe(opener=lambda url, timeout=None: r)
         self.assertTrue(r.closed)
 
@@ -102,7 +102,7 @@ class TestProbe(unittest.TestCase):
 class TestLaunch(unittest.TestCase):
     def test_already_running_no_spawn(self):
         called = []
-        opener = lambda url, timeout=None: _Resp(200, '{"dest": "x"}')
+        opener = lambda url, timeout=None: _Resp(200, '{"ok": true}')
         def popen(cmd, **kw):
             called.append(cmd)
         ok, detail = wb.launch(opener=opener, popen=popen)
@@ -116,7 +116,7 @@ class TestLaunch(unittest.TestCase):
             state["n"] += 1
             if state["n"] == 1:
                 raise OSError("not yet")
-            return _Resp(200, '{"dest": "x"}')
+            return _Resp(200, '{"ok": true}')
         called = []
         def popen(cmd, **kw):
             called.append(cmd)
@@ -145,15 +145,43 @@ class TestLaunch(unittest.TestCase):
 
 class TestOpenFullManager(unittest.TestCase):
     def test_open_browser_only_when_already_running(self):
-        # 服务本就在跑 → 补开浏览器一次
+        # 服务本就在跑 → 补开浏览器一次（无令牌文件时不拼接 token）
         opened = []
-        opener = lambda url, timeout=None: _Resp(200, '{"dest": "x"}')
+        opener = lambda url, timeout=None: _Resp(200, '{"ok": true}')
         ok, detail = wb.open_full_manager(
             opener=opener, popen=lambda c, **k: None,
-            browser=lambda url: opened.append(url))
+            browser=lambda url: opened.append(url),
+            token_reader=lambda: None)
         self.assertTrue(ok)
         self.assertEqual(detail, "already")
         self.assertEqual(opened, [wb.server_url()])
+
+    def test_open_browser_appends_saved_access_token(self):
+        # 服务已运行时，从令牌文件读取令牌拼到 URL，避免浏览器拿到 401
+        opened = []
+        opener = lambda url, timeout=None: _Resp(200, '{"ok": true}')
+        ok, detail = wb.open_full_manager(
+            opener=opener, popen=lambda c, **k: None,
+            browser=lambda url: opened.append(url),
+            token_reader=lambda: "tok-123")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "already")
+        self.assertEqual(opened, [wb.server_url() + "?token=tok-123"])
+
+    def test_read_token_from_file(self):
+        import tempfile
+        import shutil
+        d = tempfile.mkdtemp(prefix="wfo_tok_")
+        old = wb.token_path
+        try:
+            wb.token_path = lambda: os.path.join(d, "web.token")
+            self.assertIsNone(wb.read_token())
+            with open(wb.token_path(), "w", encoding="utf-8") as f:
+                f.write("  abc123\n")
+            self.assertEqual(wb.read_token(), "abc123")
+        finally:
+            wb.token_path = old
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_no_duplicate_browser_on_fresh_start(self):
         # 新启动 → 服务进程自己会开浏览器，这里不再重复开
@@ -162,7 +190,7 @@ class TestOpenFullManager(unittest.TestCase):
             state["n"] += 1
             if state["n"] == 1:
                 raise OSError("not yet")
-            return _Resp(200, '{"dest": "x"}')
+            return _Resp(200, '{"ok": true}')
         opened = []
         ok, detail = wb.open_full_manager(
             opener=opener, popen=lambda c, **k: None,

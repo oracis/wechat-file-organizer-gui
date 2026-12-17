@@ -289,6 +289,35 @@ class TestTextExtraction(unittest.TestCase):
             self.assertEqual(source, "svg")
             self.assertIn("矢量文字", text)
 
+    def test_ooxml_decompression_is_bounded(self):
+        # 压缩炸弹防护：单个成员与整包解压都有上限
+        with Sandbox() as sb:
+            p = os.path.join(sb.tmp, "bomb.docx")
+            with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+                body = "<w:t>" + "A" * 5000 + "</w:t>"
+                z.writestr("word/document.xml",
+                           '<w:document xmlns:w="urn:w"><w:body>' + body + "</w:body></w:document>")
+                z.writestr("word/header1.xml", "<h>" + "B" * 5000 + "</h>")
+            with zipfile.ZipFile(p) as z:
+                self.assertEqual(
+                    len(m._zip_read_capped(z, "word/document.xml", 64)), 64)
+            old_part, old_total = m.MAX_OOXML_PART, m.MAX_OOXML_TOTAL
+            try:
+                m.MAX_OOXML_PART = 128
+                m.MAX_OOXML_TOTAL = 200
+                text = m._ooxml_text(p, "docx")
+            finally:
+                m.MAX_OOXML_PART, m.MAX_OOXML_TOTAL = old_part, old_total
+            self.assertLess(len(text), 5000)
+
+    def test_pdf_inflate_is_bounded(self):
+        import zlib
+        raw = zlib.compress(b"BT " + b"A" * (1 << 20) + b" Tj ET")
+        out = m._inflate_capped(raw, limit=1024)
+        self.assertEqual(len(out), 1024)
+        small = zlib.compress(b"BT (ok) Tj ET")
+        self.assertEqual(m._inflate_capped(small), b"BT (ok) Tj ET")
+
     def test_unsupported_returns_empty(self):
         with Sandbox() as sb:
             p = sb.mkfile("a.bin", b"\x00\x01")
