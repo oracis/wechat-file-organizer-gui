@@ -113,12 +113,14 @@ def _now():
 class Vault:
     """保险箱会话：持有一个 root 目录与内存中的解密密钥。"""
 
-    def __init__(self, root):
+    def __init__(self, root, confirm_verifier=None):
         self.root = os.path.abspath(root)
         self._key = None                   # (enc_key, mac_key)，lock() 清除
         self._manifest = None              # 解锁后的明文清单 dict
         self._opened = []                  # open() 解密到临时目录的明文：(fid, path, workdir)
         self._lock = threading.RLock()
+        # 实现级二次确认校验器：缺省为 None，即拒绝一切永久删除（不依赖浏览器 confirm）
+        self.confirm_verifier = confirm_verifier
 
     # ---------- 路径 ----------
     @property
@@ -368,10 +370,17 @@ class Vault:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def delete(self, fid):
-        """从保险箱永久删除（密文文件 + 清单条目）。UI 需二次确认。"""
+    def delete(self, fid, confirm_token=None):
+        """从保险箱永久删除（密文文件 + 清单条目）。
+
+        实现级强制二次确认：除浏览器弹窗外，还必须持有服务端签发的一次性确认令牌，
+        否则拒绝删除（防止仅凭前端 confirm 触发不可逆操作）。
+        """
         if not self.unlocked():
             return {"ok": False, "error": "保险箱已锁定"}
+        if not (self.confirm_verifier
+                and self.confirm_verifier(confirm_token, "vault_delete", str(fid))):
+            return {"ok": False, "error": "需要显式确认令牌", "need_confirm": True}
         with self._lock:
             entry = self._find(fid)
             if not entry:

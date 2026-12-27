@@ -275,6 +275,12 @@ class TestTrashApi(HttpCase):
 
         st, res = self.sb.api("/api/trash/app", {"paths": [p]})
         st, data = self.sb.api("/api/trash/purge", {"ids": [res["id"]]})
+        self.assertFalse(data["ok"])
+        st, tok = self.sb.api("/api/danger/confirm",
+                              {"action": "trash_purge", "key": [res["id"]]})
+        self.assertTrue(tok["ok"])
+        st, data = self.sb.api("/api/trash/purge", {"ids": [res["id"]],
+                                                    "confirm_token": tok["confirm_token"]})
         self.assertEqual(data["n"], 1)
         self.assertEqual(self.sb.api("/api/trash/list")[1]["items"], [])
 

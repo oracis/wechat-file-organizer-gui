@@ -110,7 +110,9 @@ class TestTrashListAndPurge(unittest.TestCase):
             p = sb.mkfile("a.pdf", b"AAA")
             tid = m.app_trash_add([p])["id"]
             stored = os.path.join(m.TRASH_DIR, tid, "a.pdf")
-            res = m.app_trash_purge([tid])
+            self.assertFalse(m.app_trash_purge([tid])["ok"])
+            tok = m.issue_danger_confirm("trash_purge", [tid])
+            res = m.app_trash_purge([tid], tok)
             self.assertTrue(res["ok"], res)
             self.assertEqual(res["n"], 1)
             self.assertFalse(os.path.exists(stored))
@@ -119,7 +121,8 @@ class TestTrashListAndPurge(unittest.TestCase):
 
     def test_purge_missing_task_is_noop(self):
         with Sandbox():
-            res = m.app_trash_purge(["nope"])
+            tok = m.issue_danger_confirm("trash_purge", ["nope"])
+            res = m.app_trash_purge(["nope"], tok)
             self.assertTrue(res["ok"])
             self.assertEqual(res["n"], 0)
 
@@ -129,7 +132,8 @@ class TestTrashListAndPurge(unittest.TestCase):
             for i in range(3):
                 p = sb.mkfile("f%d.pdf" % i, b"x")
                 tids.append(m.app_trash_add([p])["id"])
-            res = m.app_trash_purge(tids)
+            tok = m.issue_danger_confirm("trash_purge", tids)
+            res = m.app_trash_purge(tids, tok)
             self.assertEqual(res["n"], 3)
             self.assertEqual(m.app_trash_list(), [])
 

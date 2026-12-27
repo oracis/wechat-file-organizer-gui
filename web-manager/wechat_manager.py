@@ -122,11 +122,49 @@ def _cookie_token(header):
     return ""
 
 
+# ---- 高危操作实现级二次确认（永久清空回收站 / 保险箱条目删除）----
+# 前端 confirm() 只是提示，真正的门槛在服务端签发的一次性短效令牌（绑定操作与目标）。
+DANGER_CONFIRM_TTL = 120
+_danger_confirms = {}
+_danger_confirm_lock = threading.Lock()
+
+
+def _danger_key(key):
+    """把目标标识规范化为可比较字符串（列表按去重排序拼接）。"""
+    if isinstance(key, (list, tuple, set)):
+        return ",".join(sorted(set(str(x) for x in key)))
+    return str(key)
+
+
+def issue_danger_confirm(action, key):
+    """签发一次性确认令牌；key 为规范化后的目标标识。"""
+    now = time.time()
+    with _danger_confirm_lock:
+        for tok, (_, _, exp) in list(_danger_confirms.items()):
+            if exp < now:
+                _danger_confirms.pop(tok, None)
+        token = secrets.token_urlsafe(18)
+        _danger_confirms[token] = (action, _danger_key(key), now + DANGER_CONFIRM_TTL)
+    return token
+
+
+def verify_danger_confirm(token, action, key):
+    """校验并一次性消费确认令牌；缺失、串用、目标不符或过期均拒绝。"""
+    if not isinstance(token, str) or not token:
+        return False
+    with _danger_confirm_lock:
+        rec = _danger_confirms.pop(token, None)
+    if not rec:
+        return False
+    a, k, exp = rec
+    return a == action and k == _danger_key(key) and exp >= time.time()
+
+
 def _vault():
     """返回与当前 VAULT_DIR 绑定的 Vault 会话（解锁密钥仅存内存）。"""
     if _VAULT_SESSION["obj"] is None or _VAULT_SESSION["root"] != VAULT_DIR:
         _VAULT_SESSION["root"] = VAULT_DIR
-        _VAULT_SESSION["obj"] = vault.Vault(VAULT_DIR)
+        _VAULT_SESSION["obj"] = vault.Vault(VAULT_DIR, confirm_verifier=verify_danger_confirm)
     return _VAULT_SESSION["obj"]
 
 # 扫描任务：后台线程写，UI 轮询读。所有字段访问持 SCAN_LOCK。
@@ -1699,7 +1737,11 @@ def app_trash_restore(tids):
     return {"ok": not failed, "n": len(restored), "failed": failed}
 
 
-def app_trash_purge(tids):
+def app_trash_purge(tids, confirm_token=None):
+    """永久删除回收站条目；必须先取得针对该批 ids 的一次性确认令牌。"""
+    key = ",".join(sorted(set(str(x) for x in tids)))
+    if not key or not verify_danger_confirm(confirm_token, "trash_purge", key):
+        return {"ok": False, "error": "需要显式确认令牌", "need_confirm": True}
     removed, failed = [], []
     for tid in tids:
         meta, box = _load_trash_meta(tid)
@@ -3441,6 +3483,7 @@ function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function api(u,cb){fetch(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch(function(){toast(T('web.err_request'))})}
 function post(u,data,cb,fail){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){if(fail)fail();toast(T('web.err_request'))})}
+function dangerConfirm(action,key,cb){post('/api/danger/confirm',{action:action,key:key},function(d){if(d.ok&&d.confirm_token)cb(d.confirm_token);else toast(d.error||T('web.err_fail'))})}
 function track(ev,props){var d=props||{};d.event=ev;post('/api/track',d,function(){})}
 function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)+' '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function afRows(){var q=document.getElementById('qa').value.trim().toLowerCase(),f=document.getElementById('fa').value;return AF.filter(function(x){return (!q||x.rel.toLowerCase().indexOf(q)>=0)&&(!f||x.cat===f)})}
@@ -4363,7 +4406,9 @@ document.getElementById('trashpurge').onclick=function(){
   var ids=[];document.querySelectorAll('.tr-cb:checked').forEach(function(c){ids.push(TRASH[+c.dataset.i].id)});
   if(!ids.length)return;
   if(!confirm(T('v2.confirm_purge')))return;
-  post('/api/trash/purge',{ids:ids},function(d){toast(T('web.toast_trashed',{n:d.n}));loadTrash()});
+  dangerConfirm('trash_purge',ids,function(tok){
+    post('/api/trash/purge',{ids:ids,confirm_token:tok},function(d){if(d.ok){toast(T('web.toast_trashed',{n:d.n}));loadTrash()}else toast(d.error||T('web.err_fail'))});
+  });
 };
 
 // ---- P2: 内容检索 / OCR 索引 ----
@@ -4519,7 +4564,9 @@ document.getElementById('vlist').addEventListener('click',function(e){
   if(dl!==null&&dl!==undefined){
     var it=items[+dl];
     if(!confirm(T('v2.vault_delete_confirm',{name:it.name})))return;
-    post('/api/vault/delete',{id:it.id},function(d){if(d.ok)loadVault();else toast(d.error||T('web.err_fail'))});
+    dangerConfirm('vault_delete',it.id,function(tok){
+      post('/api/vault/delete',{id:it.id,confirm_token:tok},function(d){if(d.ok)loadVault();else toast(d.error||T('web.err_fail'))});
+    });
   }
 });
 // ---- v2.7 / v2.10 发票台账与一键报销包 ----
@@ -5706,9 +5753,26 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/trash/restore":
             tids = [x for x in data.get("ids", []) if isinstance(x, str)]
             return self.send_json(app_trash_restore(tids))
+        if path == "/api/danger/confirm":
+            action = str(data.get("action", "") or "")
+            raw = data.get("key", "")
+            if action == "trash_purge":
+                items = raw if isinstance(raw, list) else [raw]
+                ids = sorted(set(str(x) for x in items if isinstance(x, (str, int))))
+                if not ids:
+                    return self.send_json({"ok": False, "error": "缺少目标"})
+                key = ",".join(ids)
+            elif action == "vault_delete":
+                key = str(raw or "")
+                if not key:
+                    return self.send_json({"ok": False, "error": "缺少目标"})
+            else:
+                return self.send_json({"ok": False, "error": "不支持的操作"})
+            return self.send_json({"ok": True,
+                                   "confirm_token": issue_danger_confirm(action, key)})
         if path == "/api/trash/purge":
-            tids = [x for x in data.get("ids", []) if isinstance(x, str)]
-            return self.send_json(app_trash_purge(tids))
+            tids = [str(x) for x in data.get("ids", []) if isinstance(x, str)]
+            return self.send_json(app_trash_purge(tids, data.get("confirm_token")))
         if path == "/api/archive/undo":
             paths = [p for p in data.get("paths", []) if isinstance(p, str)]
             return self.send_json(archive_undo(paths))
@@ -5740,7 +5804,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(_vault().export(str(data.get("id", "")),
                                                   str(data.get("dest", ""))))
         if path == "/api/vault/delete":
-            return self.send_json(_vault().delete(str(data.get("id", ""))))
+            return self.send_json(_vault().delete(str(data.get("id", "")),
+                                                  data.get("confirm_token")))
         if path == "/api/invoice/scan":
             res = invoice_scan()
             return self.send_json({"ok": True, "scanned": res["scanned"],

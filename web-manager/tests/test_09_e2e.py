@@ -111,7 +111,9 @@ class TestFullPipeline(unittest.TestCase):
         sb.api("/api/trash/restore", {"ids": [tr["id"]]})
         self.assertTrue(os.path.isfile(contract))
         st, tr2 = sb.api("/api/trash/app", {"paths": [contract]})
-        self.assertEqual(sb.api("/api/trash/purge", {"ids": [tr2["id"]]})[1]["n"], 1)
+        st, tok = sb.api("/api/danger/confirm", {"action": "trash_purge", "key": [tr2["id"]]})
+        self.assertEqual(sb.api("/api/trash/purge", {"ids": [tr2["id"]],
+                                                     "confirm_token": tok["confirm_token"]})[1]["n"], 1)
         self.assertFalse(os.path.exists(contract))
 
         # 11) 埋点与报告已记录，但不含路径/文件名

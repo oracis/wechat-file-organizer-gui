@@ -75,7 +75,8 @@ class TestVaultCore(unittest.TestCase):
     def setUp(self):
         self.root = os.path.join(os.environ.get("TEMP", "/tmp"),
                                  "wfm_vault_ut_" + os.urandom(4).hex())
-        self.v = vault.Vault(os.path.join(self.root, "vault"))
+        self.v = vault.Vault(os.path.join(self.root, "vault"),
+                             confirm_verifier=lambda t, a, k: t == "test-confirm")
         self.src = os.path.join(self.root, "src")
         os.makedirs(self.src, exist_ok=True)
 
@@ -159,7 +160,7 @@ class TestVaultCore(unittest.TestCase):
         fid = self.v.list()["items"][0]["id"]
         blob = self.v._blob_path(fid)
         self.assertTrue(os.path.isfile(blob))
-        self.assertTrue(self.v.delete(fid)["ok"])
+        self.assertTrue(self.v.delete(fid, "test-confirm")["ok"])
         self.assertFalse(os.path.exists(blob))
         self.assertEqual(self.v.list()["items"], [])
 
@@ -207,7 +208,7 @@ class TestVaultCore(unittest.TestCase):
         res = self.v.open(fid, workdir=os.path.join(self.root, "wd2"))
         self.assertTrue(res["ok"])
         self.assertTrue(os.path.isfile(res["path"]))
-        self.assertTrue(self.v.delete(fid)["ok"])
+        self.assertTrue(self.v.delete(fid, "test-confirm")["ok"])
         self.assertFalse(os.path.exists(res["path"]))
 
     def test_ui_requires_password_confirmation(self):
@@ -263,8 +264,14 @@ class TestVaultHTTP(unittest.TestCase):
         st, d = self.sb.api("/api/vault/export", {"id": fid, "dest": self.sb.dest})
         self.assertTrue(d["ok"])
         self.assertEqual(self.sb.read(d["path"]), b"ARCHIVE COPY DATA")
-        # 删除
+        # 删除：实现级二次确认（无令牌拒绝）
         st, d = self.sb.api("/api/vault/delete", {"id": fid})
+        self.assertFalse(d["ok"])
+        self.assertTrue(d.get("need_confirm"))
+        st, d = self.sb.api("/api/danger/confirm", {"action": "vault_delete", "key": fid})
+        self.assertTrue(d["ok"])
+        st, d = self.sb.api("/api/vault/delete", {"id": fid,
+                                                  "confirm_token": d["confirm_token"]})
         self.assertTrue(d["ok"])
         st, d = self.sb.api("/api/vault/list")
         self.assertEqual(d["items"], [])
