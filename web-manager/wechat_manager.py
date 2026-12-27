@@ -36,6 +36,7 @@ import i18n  # 与 GUI 共用同一套语言包（zh / en）
 import vault  # v2.6 加密保险箱：PBKDF2 + ChaCha20 + HMAC（零依赖）
 import invoice  # v2.7 发票识别与金额提取（纯标准库）
 import share  # v2.8 打包分享：标准库 zipfile，可选 pyzipper AES 增强
+import alias  # v2.12 联系人/项目别名映射与可解释归属线索（纯标准库）
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -72,6 +73,10 @@ _VAULT_SESSION = {"root": None, "obj": None}   # 按 VAULT_DIR 缓存会话，�
 INVOICE_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "invoices.json")
 INVOICE_LOCK = threading.Lock()
 INVOICE_FILE_LOCK = threading.Lock()
+# v2.11 归档来源台账：记录每次归档与其撤销，形成可追溯的状态回退链
+ARCHIVE_LOG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer",
+                                "archive_log.jsonl")
+ARCHIVE_LOG_LOCK = threading.Lock()
 
 
 def save_access_token(token=None):
@@ -352,15 +357,73 @@ def infer_sender(name):
 
 
 def sender_of(path, name):
-    """发送人：优先用户手动标注，其次文件名推断。"""
+    """发送人：优先用户手动标注，其次别名映射/文件名保守推断。"""
     with SENDERS_LOCK:
         v = SENDERS.get(os.path.abspath(path))
     if v:
         return v
-    return infer_sender(name)
+    with ALIASES_LOCK:
+        groups = list(ALIASES)
+    return alias.explain(name, path, groups=groups,
+                         prefix=infer_sender(name))["sender"]
+
+
+def sender_explain(path, name):
+    """返回带置信度与依据的归属线索，供界面展示与人工核对。"""
+    with SENDERS_LOCK:
+        marks = dict(SENDERS)
+    with ALIASES_LOCK:
+        groups = list(ALIASES)
+    return alias.explain(name, path, marks=marks, groups=groups,
+                         prefix=infer_sender(name))
+
+
+# ---------------- v2.12: 联系人 / 项目别名映射（本地，不读微信加密库）----------------
+ALIASES_PATH = os.path.join(os.path.expanduser("~"),
+                            ".wechat_file_organizer", "aliases.json")
+ALIASES = []
+ALIASES_LOCK = threading.Lock()
+ALIASES_FILE_LOCK = threading.Lock()
+
+
+def load_aliases():
+    global ALIASES
+    try:
+        if os.path.exists(ALIASES_PATH):
+            with open(ALIASES_PATH, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("groups"), list):
+                ALIASES = alias.normalize_groups(d["groups"])
+                return
+            if isinstance(d, list):
+                ALIASES = alias.normalize_groups(d)
+                return
+    except Exception:
+        pass
+    ALIASES = []
+
+
+def save_aliases(groups=None):
+    """原子写入别名表；groups 为 None 时保存当前内存状态。"""
+    global ALIASES
+    data = alias.normalize_groups(ALIASES if groups is None else groups)
+    try:
+        os.makedirs(os.path.dirname(ALIASES_PATH), exist_ok=True)
+        tmp = ALIASES_PATH + ".tmp"
+        with ALIASES_FILE_LOCK:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "groups": data}, f,
+                          ensure_ascii=False, indent=2)
+            os.replace(tmp, ALIASES_PATH)
+        with ALIASES_LOCK:
+            ALIASES = data
+        return True
+    except Exception:
+        return False
 
 
 load_senders()
+load_aliases()
 
 # 语言偏好与 GUI 共用 config 的 lang 字段；未设置时按系统语言自动探测
 i18n.set_lang(i18n.normalize(CFG.get("lang") or "") or i18n.detect_lang())
@@ -569,10 +632,12 @@ def source_files(roots):
                         if len(part) == 7 and part[4] == "-" and part[:4].isdigit():
                             month = part
                             break
+                    clue = sender_explain(full, fn)
                     out.append({"path": full, "name": fn, "size": st.st_size,
                                 "mtime": st.st_mtime, "month": month,
                                 "account": account, "cat": category_of(fn), "root": root,
-                                "sender": sender_of(full, fn), "tags": tags_of(full)})
+                                "sender": clue["sender"], "clue": clue,
+                                "tags": tags_of(full)})
     return out
 
 
@@ -592,9 +657,11 @@ def dest_files():
             parts = rel.split("/")
             cat_zh = parts[0] if len(parts) > 1 else ""
             cat = next((k for k, v in CAT_ZH.items() if v == cat_zh), "others")
+            clue = sender_explain(full, fn)
             out.append({"path": full, "name": fn, "size": st.st_size,
                         "mtime": st.st_mtime, "cat": cat, "cat_zh": CAT_ZH[cat],
-                        "rel": rel, "sender": sender_of(full, fn), "tags": tags_of(full)})
+                        "rel": rel, "sender": clue["sender"], "clue": clue,
+                        "tags": tags_of(full)})
     return out
 
 
@@ -1094,7 +1161,8 @@ def invoice_scan(limit=2000):
             if not isinstance(x, dict) or not x.get("path"):
                 continue
             p = x["path"]
-            if os.path.isfile(p) and _in_archive(p):
+            # 已撤销归档的记录保留留痕，不被后续扫描抹掉
+            if x.get("undone") or (os.path.isfile(p) and _in_archive(p)):
                 by_path[p] = x
         for r in records:
             r["scanned_at"] = time.time()
@@ -1112,6 +1180,137 @@ def invoice_scan(limit=2000):
 
 def invoice_report_csv():
     return invoice.to_csv(load_invoices())
+
+
+# ---------------- v2.10: 发票台账与一键报销包 ----------------
+def invoice_ledger():
+    """台账视图：发票号码查重 + 按月/购销方/状态汇总，只读取已识别结果。"""
+    return invoice.ledger(load_invoices())
+
+
+def invoice_ledger_csv():
+    return invoice.to_ledger_csv(load_invoices())
+
+
+def invoice_status(paths, status, note=""):
+    """更新发票报销状态（pending/submitted/reimbursed/excluded）与备注。
+
+    只接受台账中已存在的归档副本路径；批量更新在同一把锁内读写，避免并发丢更新。
+    """
+    if status not in invoice.LEDGER_STATUSES:
+        return {"ok": False, "error": _v2t("v2.inv_bad_status"), "n": 0}
+    if isinstance(paths, str):
+        paths = [paths]
+    targets = {os.path.abspath(str(p)) for p in (paths or []) if isinstance(p, str) and p}
+    if not targets:
+        return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
+    with INVOICE_LOCK:
+        items = load_invoices()
+        n = 0
+        for x in items:
+            if not isinstance(x, dict):
+                continue
+            p = str(x.get("path") or "")
+            if p and os.path.abspath(p) in targets and not x.get("undone"):
+                x["status"] = status
+                if isinstance(note, str) and note.strip():
+                    x["note"] = note.strip()[:200]
+                n += 1
+        if n:
+            if not save_invoices(items):
+                return {"ok": False, "error": _v2t("web.err_fail"), "n": 0}
+        led = invoice.ledger(items)
+    track_event("invoice_status", n=n, status=status)
+    return {"ok": n > 0, "n": n, "ledger": led}
+
+
+def invoice_pack(paths=None, month="", title="", password="",
+                 include_csv=True, mark_submitted=False):
+    """一键报销包：把待报销发票原件 + 台账 CSV 打成单个 ZIP（可 AES 加密）。
+
+    paths 为空时自动挑「待报销、非重复、有金额」的发票；指定 month 时只挑该月。
+    安全门：只接受台账中存在、且位于归档目录内的真实副本，绝不打包微信源文件；
+    密码保护复用分享模块的 AES 能力与原子写入，缺 pyzipper 时拒绝明文降级。
+    """
+    month = str(month or "").strip()
+    led = invoice_ledger()
+    by_path = {}
+    for x in led["items"]:
+        p = x.get("path")
+        if isinstance(p, str) and p:
+            by_path[os.path.abspath(p)] = x
+
+    if paths:
+        if isinstance(paths, str):
+            paths = [paths]
+        picked = [by_path[os.path.abspath(str(p))]
+                  for p in paths if isinstance(p, str) and p
+                  and os.path.abspath(str(p)) in by_path
+                  and not by_path[os.path.abspath(str(p))].get("undone")]
+    else:
+        picked = [x for x in led["items"]
+                  if not x.get("undone") and x.get("status") == "pending"
+                  and not x.get("dup_of")
+                  and (x.get("amount") or 0) > 0
+                  and (not month or x.get("month") == month)]
+    valid = [x for x in picked if _in_archive(x.get("path"))]
+    if not valid:
+        return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
+    truncated = len(valid) > 500
+    if truncated:
+        valid = valid[:500]
+    if password and not share.can_encrypt():
+        msg = share.NEED_PYZIPPER_MSG
+        return {"ok": False, "error": msg, "n": 0,
+                "warning": msg, "warning_code": "need_pyzipper"}
+    if password and len(password) < 6:
+        return {"ok": False, "error": _v2t("v2.share_pwd_weak"), "n": 0}
+
+    dest = SHARE_DIR
+    base = invoice.pack_basename(title or "报销包", month)
+    base += "-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_path = os.path.join(dest, base + ".zip")
+    i = 1
+    while os.path.exists(out_path):
+        out_path = os.path.join(dest, "%s (%d).zip" % (base, i))
+        i += 1
+
+    src_paths, names, rels = [], [], []
+    for x in valid:
+        p = x["path"]
+        src_paths.append(p)
+        names.append(os.path.basename(p))
+        rels.append("发票/" + str(x.get("month") or "未标注日期"))
+    extras = []
+    if include_csv:
+        csv_text = invoice.to_ledger_csv(valid)
+        extras.append({"name": "报销台账.csv", "data": csv_text.encode("utf-8")})
+
+    res = share.build_zip(src_paths, out_path, names=names, rels=rels,
+                          password=password, extras=extras)
+    res["truncated"] = truncated
+    res["month"] = month
+    res["csv"] = bool(include_csv)
+    if res.get("ok"):
+        _share_history_add({
+            "path": res.get("path") or out_path,
+            "name": os.path.basename(res.get("path") or out_path),
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "n": res.get("n", 0), "bytes": res.get("bytes", 0),
+            "encrypted": bool(res.get("encrypted")),
+            "dest": dest, "kind": "reimbursement", "month": month,
+        })
+        write_report("reimbursement_pack",
+                     [{"path": x["path"], "size": x.get("size", 0)} for x in res["files"]],
+                     res.get("failed", []),
+                     {"zip": out_path, "encrypted": res["encrypted"],
+                      "month": month, "csv": bool(include_csv)})
+        track_event("reimbursement_pack", n=res["n"], bytes=res["bytes"],
+                    encrypted=bool(res["encrypted"]), month=month)
+        if mark_submitted:
+            done = invoice_status([x["path"] for x in valid], "submitted")
+            res["marked"] = done.get("n", 0)
+    return res
 
 
 def to_recycle_bin(paths):
@@ -1442,7 +1641,8 @@ def app_trash_add(paths, reason=""):
     with open(os.path.join(box, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
     write_report("trash", moved, failed, {"reason": reason, "id": tid})
-    return {"ok": not failed, "n": len(moved), "failed": failed, "id": tid}
+    return {"ok": not failed, "n": len(moved), "failed": failed,
+            "id": tid, "files": moved}
 
 
 def app_trash_list():
@@ -1520,6 +1720,147 @@ def app_trash_purge(tids):
             pass
     write_report("purge", removed, failed)
     return {"ok": not failed, "n": len(removed), "failed": failed}
+
+
+# ---------------- v2.11: 归档来源台账与一键撤销 ----------------
+def _archive_log(limit=5000):
+    """读取归档/撤销留痕日志（最近 limit 条）。"""
+    out = []
+    try:
+        if os.path.isfile(ARCHIVE_LOG_PATH):
+            with ARCHIVE_LOG_LOCK:
+                with open(ARCHIVE_LOG_PATH, encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            try:
+                                out.append(json.loads(line))
+                            except Exception:
+                                continue
+    except Exception:
+        pass
+    return out[-limit:] if limit and limit > 0 else out
+
+
+def record_archive(src, dst, rule="", rule_name="", size=None, method="copy"):
+    """归档成功后追加一条来源台账记录（只写日志，不触碰源文件）。"""
+    try:
+        ap_dst = os.path.abspath(dst)
+        if not _in_archive(ap_dst):
+            return None
+        rec = {
+            "id": datetime.now().strftime("%Y%m%d%H%M%S") + "-" + os.urandom(4).hex(),
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "action": "archive",
+            "src": os.path.abspath(src) if isinstance(src, str) and src else "",
+            "dst": ap_dst,
+            "size": int(size if size is not None else os.path.getsize(ap_dst)),
+            "sha256": sha256(ap_dst),
+            "rule": str(rule or ""), "rule_name": str(rule_name or ""),
+            "method": method, "status": "active",
+        }
+        with ARCHIVE_LOG_LOCK:
+            os.makedirs(os.path.dirname(ARCHIVE_LOG_PATH), exist_ok=True)
+            with open(ARCHIVE_LOG_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return rec
+    except Exception:
+        return None
+
+
+def archive_undo(paths):
+    """一键撤销归档：移除归档副本（进应用回收站可恢复）+ 台账状态回退留痕。
+
+    安全门：只接受归档目录内真实文件（realpath 校验，防符号链接逃逸），
+    绝不移动/删除微信源文件；已撤销的发票台账记录状态回退为待报销并留痕，
+    保留历史记录不删除，也不参与后续汇总与报销包。
+    """
+    if isinstance(paths, str):
+        paths = [paths]
+    uniq, seen = [], set()
+    for p in paths or []:
+        if not isinstance(p, str) or not p:
+            continue
+        ap = os.path.abspath(p)
+        if ap.lower() in seen:
+            continue
+        seen.add(ap.lower())
+        uniq.append(ap)
+    valid = [p for p in uniq if _in_archive(p)]
+    rejected = [p for p in uniq if not _in_archive(p)]
+    if not valid:
+        err = _v2t("v2.undo_only_archive")
+        return {"ok": False, "n": 0, "failed": [
+            {"path": p, "error": err} for p in rejected]}
+    active = {}
+    for entry in _archive_log():
+        if entry.get("action") == "archive" and entry.get("status") == "active":
+            active[os.path.abspath(str(entry.get("dst") or ""))] = entry
+    before = {}
+    for p in valid:
+        try:
+            entry = active.get(p, {})
+            before[p] = {"src": str(entry.get("src") or ""),
+                         "hash": sha256(p), "size": os.path.getsize(p),
+                         "log_id": str(entry.get("id") or "")}
+        except Exception:
+            pass
+    res = app_trash_add(valid, reason="undo_archive")
+    moved = {os.path.abspath(str(x.get("orig") or "")): x
+             for x in res.get("files", []) if x.get("orig")}
+    undone = []
+    for p in valid:
+        if p not in moved:
+            continue
+        b = before.get(p, {})
+        undone.append({
+            "path": p, "src": b.get("src", ""),
+            "orig_log_id": b.get("log_id", ""),
+            "name": os.path.basename(p),
+            "size": b.get("size", moved[p].get("size", 0)),
+            "sha256": b.get("hash", ""), "status": "undone",
+            "stored": str(moved[p].get("stored") or ""),
+            "time": datetime.now().isoformat(timespec="seconds"),
+        })
+    failed = list(res.get("failed", []))
+    if undone:
+        try:
+            with ARCHIVE_LOG_LOCK:
+                os.makedirs(os.path.dirname(ARCHIVE_LOG_PATH), exist_ok=True)
+                with open(ARCHIVE_LOG_PATH, "a", encoding="utf-8") as f:
+                    for x in undone:
+                        x["action"] = "undo"
+                        x["id"] = datetime.now().strftime("%Y%m%d%H%M%S") + "-" + os.urandom(4).hex()
+                        f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        write_report("undo_archive", undone, failed,
+                     {"trash_id": res.get("id", ""), "reason": "undo_archive"})
+        track_event("undo_archive", n=len(undone), failed=len(failed))
+        targets = {x["path"] for x in undone}
+        with INVOICE_LOCK:
+            items = load_invoices()
+            changed = 0
+            for x in items:
+                if not isinstance(x, dict):
+                    continue
+                p = str(x.get("path") or "")
+                if p and os.path.abspath(p) in targets and not x.get("undone"):
+                    prev = x.get("status", "pending")
+                    x["status"] = "pending"
+                    x["undone"] = True
+                    note = str(x.get("note") or "").strip()
+                    mark = "撤销归档，状态由 %s 回退至待报销" % prev
+                    x["note"] = (note + "；" + mark) if note else mark
+                    changed += 1
+            if changed:
+                save_invoices(items)
+    if rejected:
+        err = _v2t("v2.undo_only_archive")
+        failed.extend({"path": p, "error": err} for p in rejected)
+    return {"ok": bool(undone) and not failed, "n": len(undone),
+            "failed": failed, "trash_id": res.get("id", ""),
+            "undone": undone, "ledger": invoice_ledger()}
 
 
 # ---------------- P2: 手动选择性备份 ----------------
@@ -2149,6 +2490,8 @@ def rules_apply(ids=None, files=None, auto=False):
                         i += 1
                     target = os.path.join(outdir, f"{base} ({i}){ext}")
                 shutil.copy2(p, target)
+                record_archive(p, target, rule=r["id"], rule_name=r["name"],
+                               size=os.path.getsize(target))
                 used.add(os.path.abspath(target).lower())
                 have.add(h)
                 saved.append({"path": p, "target": target, "rule": r["id"],
@@ -2516,6 +2859,7 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
 <button id="aopen" disabled data-i18n="web.open_sel">打开选中</button>
 <button id="abak" disabled data-i18n="v2.backup_sel">备份选中</button>
 <button id="ashare" disabled data-i18n="v2.share_sel">打包分享</button>
+<button id="aundo" disabled data-i18n="v2.undo_sel">撤销归档</button>
 <button id="adel" disabled data-i18n="web.del_sel">删除选中</button>
 <span class="count" id="ca"></span>
 </div>
@@ -2623,16 +2967,36 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </div>
   <div class="tw"><table><thead><tr><th data-i18n="col.name">文件名</th><th data-i18n="v2.content_match">匹配片段</th><th data-i18n="v2.content_source">来源</th><th data-i18n="col.cat">分类</th><th data-i18n="col.size">大小</th><th data-i18n="web.col_mtime">修改时间</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="tc"></tbody></table></div>
   <div class="empty" id="ec" data-i18n="v2.content_empty">尚未建立索引，或没有匹配结果</div>
-  <h3 class="sech" data-i18n="v2.inv_title">发票识别（金额提取）</h3>
-  <div class="hint" data-i18n="v2.inv_hint">扫描归档副本，自动识别发票并提取金额、日期、发票号与购销方；只读取副本，不改动源文件。低置信度结果请人工核对。</div>
+  <h3 class="sech" data-i18n="v2.inv_title">财务单据台账与一键报销包</h3>
+  <div class="hint" data-i18n="v2.inv_hint">扫描归档副本，自动识别发票、银行回单、合同与对账单，提取金额、日期、业务编号与往来单位；按业务键查重、按月与往来方汇总，可一键打包成报销包。只读取副本，不动源文件。</div>
+  <div class="cards" id="invsum"></div>
+  <div class="cfg">
+    <div class="cfg-row">
+      <label data-i18n="v2.inv_month">月份</label><select id="invmonth"><option value="" data-i18n="v2.inv_month_all">全部月份</option></select>
+      <label data-i18n="v2.inv_doc_type">单据类型</label><select id="invdoctype"><option value="" data-i18n="v2.inv_doc_type_all">全部单据</option><option value="invoice" data-i18n="v2.dt_invoice">发票</option><option value="receipt" data-i18n="v2.dt_receipt">银行回单</option><option value="contract" data-i18n="v2.dt_contract">合同</option><option value="statement" data-i18n="v2.dt_statement">对账单</option><option value="reimbursement" data-i18n="v2.dt_reimbursement">报销附件</option><option value="other" data-i18n="v2.dt_other">其他</option></select>
+      <label data-i18n="v2.inv_status">报销状态</label><select id="invstatusf">
+        <option value="" data-i18n="v2.inv_status_all">全部状态</option>
+        <option value="pending" data-i18n="v2.inv_st_pending">待报销</option>
+        <option value="submitted" data-i18n="v2.inv_st_submitted">已提交</option>
+        <option value="reimbursed" data-i18n="v2.inv_st_reimbursed">已报销</option>
+        <option value="excluded" data-i18n="v2.inv_st_excluded">不报销</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="invonlydup"> <span data-i18n="v2.inv_only_dup">仅看重复</span></label>
+      <label class="chk"><input type="checkbox" id="invonlyreview"> <span data-i18n="v2.inv_only_review">仅需核对</span></label>
+    </div>
+  </div>
   <div class="tools">
-    <button class="primary" id="invscan" data-i18n="v2.inv_scan">扫描发票</button>
-    <button id="invreport" data-i18n="v2.inv_report">导出 CSV</button>
+    <button class="primary" id="invscan" data-i18n="v2.inv_scan">扫描单据</button>
+    <button id="invreport" data-i18n="v2.inv_report">导出识别 CSV</button>
+    <button id="invledgercsv" data-i18n="v2.inv_ledger_csv">导出台账 CSV</button>
+    <button class="primary" id="invpack" data-i18n="v2.inv_pack">一键报销包</button>
     <button id="invclear" data-i18n="v2.inv_clear">清空结果</button>
     <span class="count" id="invcount"></span>
   </div>
-  <div class="tw"><table><thead><tr><th data-i18n="col.name">文件名</th><th data-i18n="v2.inv_amount">金额</th><th data-i18n="v2.inv_date">开票日期</th><th data-i18n="v2.inv_number">发票号码</th><th data-i18n="v2.inv_seller">销售方</th><th data-i18n="v2.inv_type">类型</th><th data-i18n="v2.inv_conf">置信度</th><th data-i18n="v2.inv_suggest">建议归档</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="invtb"></tbody></table></div>
+  <div class="tw"><table><thead><tr><th style="width:30px"><input type="checkbox" id="invhdr"></th><th data-i18n="col.name">文件名</th><th data-i18n="v2.inv_amount">金额</th><th data-i18n="v2.inv_date">开票日期</th><th data-i18n="v2.inv_biz_no">业务编号</th><th data-i18n="v2.inv_seller">销售方</th><th data-i18n="v2.inv_doc_type">单据类型</th><th data-i18n="v2.inv_conf">置信度</th><th data-i18n="v2.inv_status">报销状态</th><th data-i18n="v2.inv_dup">查重</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="invtb"></tbody></table></div>
   <div class="empty" id="invempty" data-i18n="v2.inv_empty">尚无识别结果，点「扫描发票」开始</div>
+  <h3 class="sech" data-i18n="v2.inv_breakdown">按月份 / 销售方汇总</h3>
+  <div id="invbreakdown" class="cards"></div>
 </div>
 
 <div class="pane" id="pf">
@@ -2681,6 +3045,17 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </div>
   <div class="tw"><table><thead><tr><th data-i18n="v2.rule_name">规则名称</th><th data-i18n="v2.rule_cond">条件</th><th data-i18n="v2.rule_target">目标子目录</th><th data-i18n="v2.rule_auto">扫描后自动</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="rulelist"></tbody></table></div>
   <div class="empty" id="ruleempty" data-i18n="v2.rule_empty">暂无规则，点「新建规则」开始配置</div>
+  <h3 class="sech" data-i18n="v2.alias_title">归属别名映射</h3>
+  <div class="hint" data-i18n="v2.alias_intro">把联系人/群名、项目及其别名保存在本地，用于解释「发送人/项目」线索；不读取微信加密数据库，置信度仅供人工核对。</div>
+  <div class="cfg">
+    <div class="cfg-row">
+      <button class="primary" id="aliasadd" data-i18n="v2.alias_new">新建映射</button>
+      <button id="aliasload" data-i18n="v2.alias_reload">刷新</button>
+      <span class="count" id="aliasstat"></span>
+    </div>
+  </div>
+  <div class="tw"><table><thead><tr><th data-i18n="v2.alias_kind">类型</th><th data-i18n="v2.alias_canonical">规范名称</th><th data-i18n="v2.alias_terms">别名词</th><th data-i18n="v2.alias_project">关联项目</th><th data-i18n="web.col_act">操作</th></tr></thead><tbody id="aliastb"></tbody></table></div>
+  <div class="empty" id="aliasempty" data-i18n="v2.alias_empty">暂无映射，点「新建映射」开始</div>
 </div>
 
 <div class="pane" id="ph">
@@ -2784,6 +3159,26 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
   </div>
 </div>
 </div>
+<div class="mask" id="invpackmask">
+<div class="dlg">
+  <h2 data-i18n="v2.inv_pack_title">一键生成报销包</h2>
+  <div class="hint" id="invpackhint"></div>
+  <label for="invpacktitle" data-i18n="v2.inv_pack_name">包名</label>
+  <input id="invpacktitle" data-i18n-ph="v2.inv_pack_name_ph" placeholder="留空自动生成" autocomplete="off">
+  <label for="invpackpwd" data-i18n="v2.share_pwd">解压密码（可选）</label>
+  <input id="invpackpwd" type="password" data-i18n-ph="v2.share_pwd_ph" placeholder="留空不加密，至少 6 位" autocomplete="off">
+  <label for="invpackpwd2" data-i18n="v2.share_pwd2">确认密码</label>
+  <input id="invpackpwd2" type="password" data-i18n-ph="v2.share_pwd2_ph" placeholder="再输入一次密码" autocomplete="off">
+  <div class="hint" data-i18n="v2.share_pwd_tip">AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。加密组件缺失时会直接报错，不会生成无密码包。</div>
+  <label class="chk" style="margin-top:12px"><input type="checkbox" id="invpackcsv" checked> <span data-i18n="v2.inv_pack_csv">附「报销台账.csv」</span></label>
+  <label class="chk"><input type="checkbox" id="invpackmark"> <span data-i18n="v2.inv_pack_mark">打包后把包内发票标为「已提交」</span></label>
+  <div class="pv" id="invpackpv"></div>
+  <div class="row">
+    <button id="invpackcancel" data-i18n="web.cancel">取消</button>
+    <button class="primary" id="invpackgo" data-i18n="v2.inv_pack_go">生成报销包</button>
+  </div>
+</div>
+</div>
 <div class="mask" id="bakdetailmask">
 <div class="dlg detaildlg">
   <div class="det-head"><h2 id="bakdet-name"></h2><button id="bakdetclose">✕</button></div>
@@ -2825,6 +3220,31 @@ input.mini.invalid{border-color:#e60012;background:#fff5f5}
     <button id="rulecancel" data-i18n="web.cancel">取消</button>
     <button id="rulepreview" data-i18n="v2.rule_preview">预览命中</button>
     <button class="primary" id="rulesave" data-i18n="v2.rule_save">保存规则</button>
+  </div>
+</div>
+</div>
+<div class="mask" id="aliasmask">
+<div class="dlg">
+  <h2 id="aliasmtitle" data-i18n="v2.alias_new">新建映射</h2>
+  <div class="hint" data-i18n="v2.alias_hint">别名词至少 2 个字符，多个用逗号分隔；匹配基于文件名与落盘路径，绝不读取聊天数据库。</div>
+  <label for="aliaskind" data-i18n="v2.alias_kind">类型</label>
+  <select id="aliaskind">
+    <option value="contact" data-i18n="v2.alias_kind_contact">联系人 / 群名</option>
+    <option value="project" data-i18n="v2.alias_kind_project">项目</option>
+  </select>
+  <label for="aliascanonical" data-i18n="v2.alias_canonical">规范名称</label>
+  <input id="aliascanonical" data-i18n-ph="v2.alias_canon_ph" placeholder="如：张三 或 华东项目" autocomplete="off">
+  <label for="aliasterms" data-i18n="v2.alias_terms">别名词</label>
+  <input id="aliasterms" data-i18n-ph="v2.alias_terms_ph" placeholder="如：张工, 张三丰, zs" autocomplete="off">
+  <div id="aliasprojrow">
+    <label for="aliasproject" data-i18n="v2.alias_project">关联项目（可选）</label>
+    <input id="aliasproject" data-i18n-ph="v2.alias_project_ph" placeholder="如：华东项目" autocomplete="off">
+  </div>
+  <label for="aliasnote" data-i18n="v2.alias_note">备注（可选）</label>
+  <input id="aliasnote" maxlength="120" autocomplete="off">
+  <div class="row">
+    <button id="aliascancel" data-i18n="web.cancel">取消</button>
+    <button class="primary" id="aliassave" data-i18n="v2.alias_save">保存映射</button>
   </div>
 </div>
 </div>
@@ -2957,8 +3377,9 @@ function applyI18n(){
   document.querySelectorAll('[data-i18n-title]').forEach(function(el){el.title=T(el.dataset.i18nTitle)});
   updatePathLabel();mrRefreshLabels();renderA();renderB();renderC();if(IDX)setIndexUI(IDX);
   if(typeof BAKLIST!=='undefined'&&BAKLIST)renderBackup();
+  if(typeof INVLIST!=='undefined')renderInvoices();
   if(typeof RULELIST!=='undefined')renderRules();
-  if(typeof RULELIST!=='undefined')renderRules();
+  if(typeof ALIASLIST!=='undefined')renderAliases();
   var bd=document.getElementById('bakdest');if(bd)bd.textContent=BACKUPROOT;
 }
 function pageInfo(rows,which){
@@ -3026,15 +3447,16 @@ function afRows(){var q=document.getElementById('qa').value.trim().toLowerCase()
 function renderA(){
   var rows=applySort(afRows(),'a');
   var pi=pageInfo(rows,'a');
-  document.getElementById('ta').innerHTML=pi.slice.map(function(x){var on=SEL.has(x.path)?' checked':'';return '<tr><td class="cbox"><input type="checkbox" class="ca-box" data-p="'+esc(x.path)+'"'+on+'></td><td class="cbox"><span class="star-cell" data-p="'+esc(x.path)+'" style="cursor:pointer;color:'+(isStar(x.path)?'#e6a700':'#ccc')+'" title="'+esc(T('v2.star_toggle'))+'">'+(isStar(x.path)?'★':'☆')+'</span></td><td class="name" data-d="'+esc(x.path)+'" style="cursor:pointer;color:#1a5fd6" title="'+esc(x.rel)+'">'+esc(x.name)+'</td><td><span class="tag t-'+x.cat+'">'+esc(T('cat.'+x.cat))+'</span></td><td class="mut sender-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.sender_hint'))+'" style="cursor:pointer">'+esc(x.sender||'—')+'</td><td class="mut tags-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.tag_hint'))+'" style="cursor:pointer">'+esc((x.tags||[]).join(', ')||'—')+'</td><td class="mut num">'+fmt(x.size)+'</td><td class="mut num">'+fmtTime(x.mtime)+'</td><td class="act"><button data-d="'+esc(x.path)+'">'+esc(T('v2.detail'))+'</button><button data-o="'+esc(x.path)+'">'+esc(T('web.act_open'))+'</button><button data-r="'+esc(x.path)+'">'+esc(T('web.act_locate'))+'</button><button data-c="'+esc(x.path)+'">'+esc(T('web.act_copy'))+'</button><button data-x="'+esc(x.path)+'">'+esc(T('web.act_del'))+'</button></td></tr>'}).join('');
+  document.getElementById('ta').innerHTML=pi.slice.map(function(x){var on=SEL.has(x.path)?' checked':'';return '<tr><td class="cbox"><input type="checkbox" class="ca-box" data-p="'+esc(x.path)+'"'+on+'></td><td class="cbox"><span class="star-cell" data-p="'+esc(x.path)+'" style="cursor:pointer;color:'+(isStar(x.path)?'#e6a700':'#ccc')+'" title="'+esc(T('v2.star_toggle'))+'">'+(isStar(x.path)?'★':'☆')+'</span></td><td class="name" data-d="'+esc(x.path)+'" style="cursor:pointer;color:#1a5fd6" title="'+esc(x.rel)+'">'+esc(x.name)+'</td><td><span class="tag t-'+x.cat+'">'+esc(T('cat.'+x.cat))+'</span></td><td class="mut sender-cell" data-d="'+esc(x.path)+'" title="'+esc(clueTitle(x.clue))+'" style="cursor:pointer">'+esc(x.sender||'—')+'</td><td class="mut tags-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.tag_hint'))+'" style="cursor:pointer">'+esc((x.tags||[]).join(', ')||'—')+'</td><td class="mut num">'+fmt(x.size)+'</td><td class="mut num">'+fmtTime(x.mtime)+'</td><td class="act"><button data-d="'+esc(x.path)+'">'+esc(T('v2.detail'))+'</button><button data-o="'+esc(x.path)+'">'+esc(T('web.act_open'))+'</button><button data-r="'+esc(x.path)+'">'+esc(T('web.act_locate'))+'</button><button data-c="'+esc(x.path)+'">'+esc(T('web.act_copy'))+'</button><button data-u="'+esc(x.path)+'">'+esc(T('v2.undo_row'))+'</button><button data-x="'+esc(x.path)+'">'+esc(T('web.act_del'))+'</button></td></tr>'}).join('');
   pageBar(pi,'a');
   document.getElementById('ca').textContent=T('web.count_a',{n:rows.length,total:AF.length})+(SEL.size?' '+T('web.count_a_sel',{sel:SEL.size}):'');
   var allRows=afRows(),selCount=allRows.filter(function(x){return SEL.has(x.path)}).length;
   var hdr=document.getElementById('ahdr');hdr.checked=allRows.length>0&&selCount===allRows.length;hdr.indeterminate=selCount>0&&selCount<allRows.length;
   document.getElementById('aopen').disabled=!SEL.size;
   document.getElementById('abak').disabled=!SEL.size;
-  document.getElementById('ashare').disabled=!SEL.size;
-  document.getElementById('adel').disabled=!SEL.size;
+document.getElementById('ashare').disabled=!SEL.size;
+document.getElementById('aundo').disabled=!SEL.size;
+document.getElementById('adel').disabled=!SEL.size;
 }
 function openMany(paths){
   var btn=document.getElementById('aopen');btn.disabled=true;
@@ -3045,10 +3467,19 @@ function trashMany(paths){
   if(!confirm(T('web.confirm_trash',{n:paths.length,list:list})+'\n'+T('v2.risk_body')))return;
   post('/api/trash/app',{paths:paths,reason:'list'},function(d){if(d.ok){toast(T('web.toast_trashed',{n:d.n}));SEL.clear();loadA()}else toast(d.error||T('web.err_fail'))});
 }
+function undoMany(paths){
+  var list=paths.slice(0,5).map(function(p){return p.split(/[\\/]/).pop()}).join('\n')+(paths.length>5?'\n…':'');
+  if(!confirm(T('v2.undo_confirm',{n:paths.length,list:list})))return;
+  post('/api/archive/undo',{paths:paths},function(d){
+    if(d.ok){toast(T('v2.undo_done',{n:d.n}));SEL.clear();loadA();if(typeof loadInvoices==='function')loadInvoices()}
+    else toast((d.failed&&d.failed[0]&&d.failed[0].error)||d.error||T('web.err_fail'));
+    if(!d.ok)loadA();
+  },function(){toast(T('web.err_fail'))});
+}
 function renderB(){
   var rows=applySort(BF,'b');
   var pi=pageInfo(rows,'b');
-  document.getElementById('tb').innerHTML=pi.slice.map(function(x){var i=BF.indexOf(x),on=BSEL.has(x.path)?' checked':'';return '<tr><td class="cbox"><input type="checkbox" data-i="'+i+'"'+on+'></td><td class="cbox"><span class="star-cell" data-p="'+esc(x.path)+'" style="cursor:pointer;color:'+(isStar(x.path)?'#e6a700':'#ccc')+'" title="'+esc(T('v2.star_toggle'))+'">'+(isStar(x.path)?'★':'☆')+'</span></td><td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td><td class="mut">'+esc(x.account)+'</td><td class="mut">'+(x.month||'—')+'</td><td class="mut num">'+fmt(x.size)+'</td><td><span class="tag t-'+x.cat+'">'+esc(T('cat.'+x.cat))+'</span></td><td class="mut sender-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.sender_hint'))+'" style="cursor:pointer">'+esc(x.sender||'—')+'</td><td class="mut tags-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.tag_hint'))+'" style="cursor:pointer">'+esc((x.tags||[]).join(', ')||'—')+'</td><td class="mut">'+esc(T(x.exists===false?'v2.src_missing':'v2.src_present'))+'</td></tr>'}).join('');
+  document.getElementById('tb').innerHTML=pi.slice.map(function(x){var i=BF.indexOf(x),on=BSEL.has(x.path)?' checked':'';return '<tr><td class="cbox"><input type="checkbox" data-i="'+i+'"'+on+'></td><td class="cbox"><span class="star-cell" data-p="'+esc(x.path)+'" style="cursor:pointer;color:'+(isStar(x.path)?'#e6a700':'#ccc')+'" title="'+esc(T('v2.star_toggle'))+'">'+(isStar(x.path)?'★':'☆')+'</span></td><td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td><td class="mut">'+esc(x.account)+'</td><td class="mut">'+(x.month||'—')+'</td><td class="mut num">'+fmt(x.size)+'</td><td><span class="tag t-'+x.cat+'">'+esc(T('cat.'+x.cat))+'</span></td><td class="mut sender-cell" data-d="'+esc(x.path)+'" title="'+esc(clueTitle(x.clue))+'" style="cursor:pointer">'+esc(x.sender||'—')+'</td><td class="mut tags-cell" data-d="'+esc(x.path)+'" title="'+esc(T('v2.tag_hint'))+'" style="cursor:pointer">'+esc((x.tags||[]).join(', ')||'—')+'</td><td class="mut">'+esc(T(x.exists===false?'v2.src_missing':'v2.src_present'))+'</td></tr>'}).join('');
   pageBar(pi,'b');
   var bh=document.getElementById('hdr');bh.checked=BF.length>0&&BSEL.size===BF.length;bh.indeterminate=BSEL.size>0&&BSEL.size<BF.length;
   document.getElementById('eb').style.display=rows.length?'none':'block';
@@ -3076,6 +3507,7 @@ document.querySelectorAll('.tab').forEach(function(t){t.onclick=function(){
   if(t.dataset.t==='c'&&typeof loadDash==='function')loadDash();
   if(t.dataset.t==='d'&&typeof loadTrash==='function')loadTrash();
   if(t.dataset.t==='e'&&typeof loadInvoices==='function')loadInvoices();
+  if(t.dataset.t==='g'&&typeof loadAliases==='function')loadAliases();
   if(t.dataset.t==='h'&&typeof loadVault==='function')loadVault();
 }});
 document.querySelectorAll('.qbox').forEach(function(b){b.onclick=function(){
@@ -3096,6 +3528,7 @@ document.getElementById('ahdr').onchange=function(){
 document.getElementById('aall').onclick=function(){afRows().forEach(function(x){SEL.add(x.path)});renderA()};
 document.getElementById('anone').onclick=function(){SEL.clear();renderA()};
 document.getElementById('aopen').onclick=function(){var p=Array.from(SEL);if(!p.length){toast(T('web.toast_no_sel'));return}if(p.length>12&&!confirm(T('web.confirm_open_many',{n:p.length})))return;openMany(p)};
+document.getElementById('aundo').onclick=function(){var p=Array.from(SEL);if(!p.length){toast(T('web.toast_no_sel'));return}undoMany(p)};
 document.getElementById('adel').onclick=function(){var p=Array.from(SEL);if(!p.length){toast(T('web.toast_no_sel'));return}trashMany(p)};
 document.getElementById('ta').addEventListener('click',function(e){
   var s=e.target.closest('.star-cell');
@@ -3107,6 +3540,7 @@ document.getElementById('ta').addEventListener('click',function(e){
   if(b.dataset.o)post('/api/open',{path:b.dataset.o},function(d){if(!d.ok)toast(d.error||T('web.err_open'))});
   if(b.dataset.r)post('/api/reveal',{path:b.dataset.r},function(d){if(!d.ok)toast(d.error||T('web.err_locate'))});
   if(b.dataset.c){var ta=document.createElement('textarea');ta.value=b.dataset.c;document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);toast(T('web.toast_copied'))}
+  if(b.dataset.u)undoMany([b.dataset.u]);
   if(b.dataset.x){if(confirm(T('v2.risk_body')))post('/api/trash/app',{paths:[b.dataset.x],reason:'single'},function(d){if(d.ok){toast(T('web.toast_trashed',{n:d.n}));SEL.delete(b.dataset.x);loadA()}else toast(d.error||T('web.err_fail'))})}
 });
 var SCANTIMER=null;
@@ -3315,12 +3749,16 @@ function openDetail(x){
     '<div class="kv"><b>'+esc(T('v2.mtime'))+'</b><span>'+fmtTime(x.mtime)+'</span></div>'+
     '<div class="kv"><b>'+esc(T('v2.local_exists'))+'</b><span>'+esc(T(x.local?'v2.local_exists':'v2.local_new'))+'</span></div>'+
     '<div class="kv sender-edit"><b>'+esc(T('v2.sender'))+'</b><span><input id="detsender" class="mini" maxlength="60" value="'+esc(x.sender||'')+'" placeholder="'+esc(T('v2.sender_ph'))+'" style="width:180px"><button id="detsendsave">'+esc(T('v2.sender_save'))+'</button> <span class="hint" id="detsendhint">'+esc(T('v2.sender_hint'))+'</span></span></div>'+
+    '<div id="detclue">'+clueHTML(x.clue)+'</div>'+
     '<div class="kv tags-edit"><b>'+esc(T('v2.tags'))+'</b><span><input id="dettags" class="mini" maxlength="120" value="'+esc((x.tags||[]).join(', '))+'" placeholder="'+esc(T('v2.tags_ph'))+'" style="width:220px"><button id="dettagssave">'+esc(T('v2.tags_save'))+'</button> <span class="hint">'+esc(T('v2.tags_hint'))+'</span></span></div>'+
     '<div class="kv export-row"><b>'+esc(T('v2.export'))+'</b><span>'+esc(T('v2.export_hint'))+' <button id="detexport">'+esc(T('v2.export_btn'))+'</button></span></div>'+
     '<div class="pvbox">'+previewHTML(x.path,x.name)+'</div>';
   document.getElementById('detstar').textContent=T(isStar(x.path)?'v2.unstar':'v2.star');
   document.getElementById('detailmask').classList.add('on');
+  if(x.clue){renderDetClue(x.clue)}
+  else if(DETPATH){var dp=DETPATH;api('/api/clue?path='+encodeURIComponent(dp),function(d){if(d.ok&&DETPATH===dp)renderDetClue(d.clue)})}
 }
+function renderDetClue(c){var el=document.getElementById('detclue');if(el)el.innerHTML=clueHTML(c)}
 function closeDetail(){document.getElementById('detailmask').classList.remove('on');DETPATH=null}
 document.getElementById('detclose').onclick=closeDetail;
 document.getElementById('detailmask').onclick=function(e){if(e.target===this)closeDetail()};
@@ -3337,6 +3775,7 @@ document.getElementById('detailmask').addEventListener('click',function(e){
       BF.forEach(function(x){if(x.path===DETPATH)x.sender=shown});
       toast(T('v2.sender_saved'));
       renderA();renderB();loadSenders();
+      if(d.clue)renderDetClue(d.clue);
       if(!v)document.getElementById('detsender').value=d.auto||'';
     });
   }
@@ -3715,6 +4154,104 @@ document.getElementById('rulelist').addEventListener('click',function(e){
   }
 });
 
+// ---- v2.12 归属别名映射与可解释线索 ----
+var ALIASLIST=[],ALIASEDIT=null;
+function clueLine(e){
+  if(e.kind==='manual')return T('v2.clue_ev_manual',{v:e.value});
+  if(e.kind==='alias_contact')return T('v2.clue_ev_alias_contact',{v:e.value,t:e.term||''});
+  if(e.kind==='alias_project')return T('v2.clue_ev_alias_project',{v:e.value,t:e.term||''});
+  if(e.kind==='filename')return T('v2.clue_ev_filename',{v:e.value});
+  if(e.kind==='conflict')return T('v2.clue_ev_conflict');
+  return T('v2.clue_ev_unknown');
+}
+function clueTitle(c){
+  if(!c)return T('v2.sender_hint');
+  var parts=[T('v2.clue_conf',{n:c.confidence||0})];
+  (c.evidence||[]).forEach(function(e){parts.push(clueLine(e))});
+  if(c.project)parts.push(T('v2.clue_project',{v:c.project}));
+  return parts.join('\n');
+}
+function clueHTML(c){
+  if(!c)return '';
+  var n=c.confidence||0,cc=n>=80?'t-documents':(n>=50?'t-images':'t-videos');
+  return '<div class="kv"><b>'+esc(T('v2.clue_title'))+'</b><span>'+
+    '<span class="tag '+cc+'">'+esc(T('v2.clue_conf',{n:n}))+'</span> '+
+    (c.project?esc(T('v2.clue_project',{v:c.project}))+' ':'')+
+    (c.ambiguous?'<span class="tag t-videos">'+esc(T('v2.clue_ambiguous'))+'</span>':'')+
+    '</span></div><div class="kv"><b>'+esc(T('v2.clue_evidence'))+'</b><span>'+
+    (c.evidence||[]).map(function(e){return esc(clueLine(e))}).join(' · ')+'</span></div>';
+}
+function loadAliases(){
+  api('/api/aliases',function(d){ALIASLIST=d.groups||[];renderAliases()});
+}
+function renderAliases(){
+  document.getElementById('aliasempty').style.display=ALIASLIST.length?'none':'';
+  document.getElementById('aliasstat').textContent=ALIASLIST.length?T('v2.alias_count',{n:ALIASLIST.length}):'';
+  document.getElementById('aliastb').innerHTML=ALIASLIST.map(function(g){
+    return '<tr><td>'+esc(T(g.kind==='project'?'v2.alias_kind_project':'v2.alias_kind_contact'))+'</td>'+
+      '<td>'+esc(g.canonical)+'</td><td>'+esc((g.aliases||[]).join(', ')||'—')+'</td>'+
+      '<td>'+esc(g.project||'—')+'</td>'+
+      '<td class="act"><button data-ae="'+esc(g.id)+'">'+esc(T('v2.alias_edit'))+'</button>'+
+      '<button data-ad="'+esc(g.id)+'">'+esc(T('web.act_del'))+'</button></td></tr>';
+  }).join('');
+}
+function aliasKindToggle(){
+  document.getElementById('aliasprojrow').style.display=
+    document.getElementById('aliaskind').value==='contact'?'':'none';
+}
+function openAliasModal(g){
+  ALIASEDIT=g?g.id:null;
+  document.getElementById('aliasmtitle').textContent=T(g?'v2.alias_edit':'v2.alias_new');
+  document.getElementById('aliaskind').value=(g&&g.kind==='project')?'project':'contact';
+  document.getElementById('aliascanonical').value=g?(g.canonical||''):'';
+  document.getElementById('aliasterms').value=g?((g.aliases||[]).join(', ')):'';
+  document.getElementById('aliasproject').value=g?(g.project||''):'';
+  document.getElementById('aliasnote').value=g?(g.note||''):'';
+  aliasKindToggle();
+  document.getElementById('aliasmask').classList.add('on');
+}
+function closeAliasModal(){document.getElementById('aliasmask').classList.remove('on');ALIASEDIT=null}
+function aliasForm(){
+  return {id:ALIASEDIT||'',
+    kind:document.getElementById('aliaskind').value,
+    canonical:document.getElementById('aliascanonical').value.trim(),
+    aliases:document.getElementById('aliasterms').value,
+    project:document.getElementById('aliasproject').value.trim(),
+    note:document.getElementById('aliasnote').value.trim()};
+}
+function afterAliasChange(){
+  closeAliasModal();loadAliases();loadA();loadB();loadSenders();
+  if(typeof renderRules==='function')renderRules();
+}
+document.getElementById('aliasadd').onclick=function(){openAliasModal(null)};
+document.getElementById('aliasload').onclick=loadAliases;
+document.getElementById('aliaskind').onchange=aliasKindToggle;
+document.getElementById('aliascancel').onclick=closeAliasModal;
+document.getElementById('aliasmask').onclick=function(e){if(e.target===this)closeAliasModal()};
+document.getElementById('aliassave').onclick=function(){
+  var raw=aliasForm();
+  if(!raw.canonical){toast(T('v2.alias_canon_req'));return}
+  var groups=ALIASLIST.filter(function(g){return g.id!==raw.id});
+  groups.push(raw);
+  var btn=this;btn.disabled=true;
+  post('/api/aliases/save',{groups:groups},function(d){
+    btn.disabled=false;
+    if(!d.ok){toast(T('web.err_fail'));return}
+    toast(T('v2.alias_saved'));afterAliasChange();
+  },function(){btn.disabled=false});
+};
+document.getElementById('aliastb').addEventListener('click',function(e){
+  var ed=e.target.closest('[data-ae]'),dl=e.target.closest('[data-ad]');
+  if(ed){var g=ALIASLIST.filter(function(x){return x.id===ed.dataset.ae})[0];if(g)openAliasModal(g);return}
+  if(dl){
+    if(!confirm(T('v2.alias_del_confirm')))return;
+    post('/api/aliases/delete',{id:dl.dataset.ad},function(d){
+      if(!d.ok){toast(T('web.err_fail'));return}
+      toast(T('v2.alias_deleted'));afterAliasChange();
+    });
+  }
+});
+
 // ---- 空间分析 ----
 var DASH=null;
 function lvBadge(x){
@@ -3985,45 +4522,175 @@ document.getElementById('vlist').addEventListener('click',function(e){
     post('/api/vault/delete',{id:it.id},function(d){if(d.ok)loadVault();else toast(d.error||T('web.err_fail'))});
   }
 });
-// ---- v2.7 发票识别（金额提取） ----
-var INVLIST=[];
+// ---- v2.7 / v2.10 发票台账与一键报销包 ----
+var INVLIST=[],INVLEDGER={},INVSEL=new Set();
+var DOC_TYPE_KEYS={invoice:'v2.dt_invoice',receipt:'v2.dt_receipt',contract:'v2.dt_contract',statement:'v2.dt_statement',reimbursement:'v2.dt_reimbursement',other:'v2.dt_other'};
+function invMoney(v){return (typeof v==='number')?('¥'+v.toFixed(2)):''}
+function invFiltered(){
+  var mo=document.getElementById('invmonth').value;
+  var dt=document.getElementById('invdoctype').value;
+  var st=document.getElementById('invstatusf').value;
+  var dup=document.getElementById('invonlydup').checked;
+  var rev=document.getElementById('invonlyreview').checked;
+  return INVLIST.filter(function(x){
+    if(mo&&x.month!==mo)return false;
+    if(dt&&(x.doc_type||'other')!==dt)return false;
+    if(st&&x.status!==st)return false;
+    if(dup&&!x.dup_of)return false;
+    if(rev&&!x.needs_review)return false;
+    return true;
+  });
+}
+function invFillMonths(){
+  var sel=document.getElementById('invmonth'),cur=sel.value;
+  var ms=(INVLEDGER.by_month||[]).map(function(x){return x.month});
+  sel.innerHTML='<option value="">'+esc(T('v2.inv_month_all'))+'</option>'+ms.map(function(m){
+    return '<option value="'+esc(m)+'">'+esc(m)+'</option>';
+  }).join('');
+  sel.value=(ms.indexOf(cur)>=0)?cur:'';
+}
 function renderInvoices(){
+  var led=INVLEDGER||{},rows=invFiltered();
+  var cards=[
+    [T('v2.inv_sum_due'),invMoney(led.reimbursable_amount||0),T('v2.inv_fcount',{n:led.reimbursable_count||0})],
+    [T('v2.inv_sum_total'),invMoney(led.total_amount||0),T('v2.inv_doc_count',{n:led.count||0})],
+    [T('v2.inv_sum_dup'),String(led.dup_count||0),invMoney(led.dup_waste||0)],
+    [T('v2.inv_sum_review'),String(led.review_count||0),'']
+  ];
+  document.getElementById('invsum').innerHTML=cards.map(function(c){
+    return '<div class="card"><div class="k">'+esc(c[0])+'</div><div class="v">'+esc(c[1])+'</div>'+
+      (c[2]?'<div class="s">'+esc(c[2])+'</div>':'')+'</div>';
+  }).join('');
+  var byPath={};INVLIST.forEach(function(x){if(x.path)byPath[x.path]=x});
   var tb=document.getElementById('invtb');
-  document.getElementById('invempty').style.display=INVLIST.length?'none':'';
-  document.getElementById('invcount').textContent=INVLIST.length?T('v2.inv_count',{n:INVLIST.length}):'';
-  tb.innerHTML=INVLIST.map(function(x){
-    var amt=(typeof x.amount==='number')?('¥'+x.amount.toFixed(2)):'';
-    var conf=(x.confidence||0);
+  document.getElementById('invempty').style.display=rows.length?'none':'';
+  document.getElementById('invcount').textContent=rows.length?T('v2.inv_doc_count',{n:rows.length}):'';
+  document.getElementById('invmonth').options[0].textContent=T('v2.inv_month_all');
+  var selectable=rows.filter(function(x){return !x.undone});
+  document.getElementById('invhdr').checked=selectable.length>0&&selectable.every(function(x){return INVSEL.has(x.path)});
+  tb.innerHTML=rows.map(function(x){
+    var amt=invMoney(x.amount),conf=(x.confidence||0);
     var cc=conf>=80?'t-documents':(conf>=60?'t-images':'t-videos');
     var review=x.needs_review?' <span class="tag t-videos">'+esc(T('v2.inv_review'))+'</span>':'';
-    return '<tr><td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td>'+
+    var dup=x.dup_of?'<span class="tag t-videos" title="'+esc(byPath[x.dup_of]?byPath[x.dup_of].name:x.dup_of)+'">'+esc(T('v2.inv_dup'))+'</span>':'';
+    var stOpts=[['pending','v2.inv_st_pending'],['submitted','v2.inv_st_submitted'],
+      ['reimbursed','v2.inv_st_reimbursed'],['excluded','v2.inv_st_excluded']].map(function(p){
+      return '<option value="'+p[0]+'"'+(x.status===p[0]?' selected':'')+'>'+esc(T(p[1]))+'</option>';
+    }).join('');
+    var dt=x.doc_type||'other',bf=x.biz_fields||{};
+    var dtLabel=T(DOC_TYPE_KEYS[dt]||'v2.dt_other');
+    var party=x.seller||bf.party||'',bno=x.biz_number||x.number||'';
+    var undone=x.undone?' <span class="tag t-videos">'+esc(T('v2.inv_undone'))+'</span>':'';
+    var stCell=x.undone?esc(T('v2.inv_undone')):'<select data-ivstat="'+esc(x.path)+'">'+stOpts+'</select>';
+    return '<tr><td><input type="checkbox" data-ivsel="'+esc(x.path)+'"'+(INVSEL.has(x.path)&&!x.undone?' checked':'')+'></td>'+
+      '<td class="name" title="'+esc(x.path)+'">'+esc(x.name)+'</td>'+
       '<td class="num">'+esc(amt)+'</td>'+
-      '<td>'+esc(x.date||'')+'</td><td>'+esc(x.number||'')+'</td>'+
-      '<td title="'+esc(x.seller||'')+'">'+esc(x.seller||'')+'</td>'+
-      '<td>'+esc(x.type||'')+'</td>'+
+      '<td>'+esc(x.date||'')+'</td><td>'+esc(bno)+'</td>'+
+      '<td title="'+esc(party)+'">'+esc(party)+'</td>'+
+      '<td title="'+esc(x.type||'')+'">'+esc(dtLabel)+'</td>'+
       '<td><span class="tag '+cc+'">'+conf+'</span>'+review+'</td>'+
-      '<td>'+esc(x.suggest_dir||'')+'</td>'+
-      '<td class="act"><button data-il="'+esc(x.path)+'">'+esc(T('v2.inv_located'))+'</button></td></tr>';
+      '<td>'+stCell+'</td>'+
+      '<td>'+dup+undone+'</td>'+
+      '<td class="act"><button data-il="'+esc(x.path)+'">'+esc(T('v2.inv_located'))+'</button>'+
+        (x.undone?'':'<button data-iu="'+esc(x.path)+'">'+esc(T('v2.undo_row'))+'</button>')+'</td></tr>';
   }).join('');
+  var parts=[];
+  (led.by_month||[]).slice(0,6).forEach(function(m){
+    parts.push('<div class="card"><div class="k">'+esc(m.month)+'</div><div class="v">'+esc(invMoney(m.amount))+
+      '</div><div class="s">'+esc(T('v2.inv_fcount',{n:m.count}))+'</div></div>');
+  });
+  (led.by_seller||[]).slice(0,6).forEach(function(s){
+    parts.push('<div class="card"><div class="k" title="'+esc(s.seller)+'">'+esc(s.seller)+'</div><div class="v">'+esc(invMoney(s.amount))+
+      '</div><div class="s">'+esc(T('v2.inv_fcount',{n:s.count}))+'</div></div>');
+  });
+  document.getElementById('invbreakdown').innerHTML=parts.join('');
 }
-function loadInvoices(){api('/api/invoice/list',function(d){INVLIST=d.items||[];renderInvoices()})}
+function setInvoiceLedger(d){
+  INVLEDGER=d||{};INVLIST=INVLEDGER.items||[];
+  var keep=new Set(INVLIST.map(function(x){return x.path}));
+  INVSEL.forEach(function(p){if(!keep.has(p))INVSEL.delete(p)});
+  invFillMonths();renderInvoices();
+}
+function loadInvoices(){api('/api/invoice/ledger',setInvoiceLedger)}
+function invPackPlan(){
+  var sel=INVLIST.filter(function(x){return INVSEL.has(x.path)&&!x.undone&&!x.dup_of&&x.status==='pending'&&(x.amount||0)>0});
+  if(sel.length)return {paths:sel.map(function(x){return x.path}),month:'',items:sel};
+  var mo=document.getElementById('invmonth').value;
+  var auto=INVLIST.filter(function(x){
+    return !x.undone&&x.status==='pending'&&!x.dup_of&&(x.amount||0)>0&&(!mo||x.month===mo);
+  });
+  return {paths:[],month:mo,items:auto};
+}
+function openInvPack(){
+  var plan=invPackPlan();
+  document.getElementById('invpackhint').textContent=plan.paths.length?T('v2.inv_pack_sel'):
+    (plan.month?T('v2.inv_pack_month',{m:plan.month}):T('v2.inv_pack_auto'));
+  var sum=0;plan.items.forEach(function(x){sum+=(x.amount||0)});
+  document.getElementById('invpackpv').textContent=T('v2.inv_pack_pv',{n:plan.items.length,m:invMoney(Math.round(sum*100)/100)});
+  document.getElementById('invpackmask').classList.add('on');
+}
 document.getElementById('invscan').onclick=function(){
   var b=this;b.disabled=true;b.textContent=T('v2.inv_scanning');
   function done(){b.disabled=false;b.textContent=T('v2.inv_scan')}
   post('/api/invoice/scan',{},function(d){
     done();
     if(!d.ok){toast(d.error||T('web.err_request'));return}
-    INVLIST=d.items||[];renderInvoices();
+    loadInvoices();
     toast(d.truncated?T('v2.inv_scanned_trunc',{n:d.scanned,t:d.total,m:d.found}):T('v2.inv_scanned',{n:d.scanned,m:d.found}));
     track('invoice_scan',{n:d.found});
   },done);
 };
 document.getElementById('invreport').onclick=function(){window.location.href='/api/invoice/report'};
+document.getElementById('invledgercsv').onclick=function(){window.location.href='/api/invoice/ledger.csv'};
 document.getElementById('invclear').onclick=function(){
   if(!confirm(T('v2.inv_clear_confirm')))return;
-  post('/api/invoice/clear',{},function(d){if(d.ok){INVLIST=[];renderInvoices()}});
+  post('/api/invoice/clear',{},function(d){if(d.ok){INVSEL.clear();setInvoiceLedger({items:[]})}});
 };
+document.getElementById('invpack').onclick=openInvPack;
+document.getElementById('invpackcancel').onclick=function(){document.getElementById('invpackmask').classList.remove('on')};
+document.getElementById('invpackgo').onclick=function(){
+  var plan=invPackPlan();
+  if(!plan.items.length){toast(T('v2.inv_pack_no_valid'));return}
+  var p1=document.getElementById('invpackpwd').value;
+  var p2=document.getElementById('invpackpwd2').value;
+  if(p1!==p2){toast(T('v2.vault_pwd_mismatch'));return}
+  var b=this;b.disabled=true;b.textContent=T('v2.inv_pack_working');
+  function done(){b.disabled=false;b.textContent=T('v2.inv_pack_go')}
+  post('/api/invoice/pack',{
+    paths:plan.paths,month:plan.month,title:document.getElementById('invpacktitle').value,
+    password:p1,include_csv:document.getElementById('invpackcsv').checked,
+    mark_submitted:document.getElementById('invpackmark').checked
+  },function(d){
+    done();
+    if(!d.ok){toast(d.error||T('web.err_request'));return}
+    document.getElementById('invpackmask').classList.remove('on');
+    document.getElementById('invpackpwd').value='';document.getElementById('invpackpwd2').value='';
+    if(plan.paths.length)INVSEL.clear();
+    toast(T('v2.inv_pack_done',{name:d.name,n:d.n}));
+    loadInvoices();loadShareHist();track('reimbursement_pack',{n:d.n});
+  },function(){done()});
+};
+['invmonth','invstatusf','invonlydup','invonlyreview'].forEach(function(id){
+  document.getElementById(id).addEventListener('change',renderInvoices);
+});
+document.getElementById('invhdr').addEventListener('change',function(){
+  var rows=invFiltered();
+  rows.forEach(function(x){if(this.checked)INVSEL.add(x.path);else INVSEL.delete(x.path)},this);
+  renderInvoices();
+});
+document.getElementById('invtb').addEventListener('change',function(e){
+  var s=e.target.closest('[data-ivsel]');
+  if(s){if(s.checked)INVSEL.add(s.dataset.ivsel);else INVSEL.delete(s.dataset.ivsel);return}
+  var st=e.target.closest('[data-ivstat]');
+  if(st)post('/api/invoice/status',{path:st.dataset.ivstat,status:st.value},function(d){
+    if(!d.ok){toast(d.error||T('web.err_request'));loadInvoices();return}
+    setInvoiceLedger(d.ledger);
+    toast(T('v2.inv_status_done'));
+  },function(){loadInvoices()});
+});
 document.getElementById('invtb').onclick=function(e){
+  var u=e.target.closest('[data-iu]');
+  if(u){undoMany([u.dataset.iu]);return}
   var l=e.target.closest('[data-il]');
   if(l)post('/api/reveal',{path:l.dataset.il},function(z){if(!z.ok)toast(z.error||T('web.err_locate'))});
 };
@@ -4369,10 +5036,10 @@ V2_STRINGS = {
     "v2.vault_pwd_mismatch": {"zh": "两次输入的密码不一致", "en": "The two passwords do not match"},
     "v2.vault_init_warn": {"zh": "密码不会保存，忘记后无法恢复；创建时需输入两次确认。", "en": "The password is never stored and cannot be recovered if forgotten; enter it twice when creating the vault."},
     # v2.7 发票识别
-    "v2.inv_title": {"zh": "发票识别（金额提取）", "en": "Invoice recognition (amount extraction)"},
-    "v2.inv_hint": {"zh": "扫描归档副本，自动识别发票并提取金额、日期、发票号与购销方；只读副本不动源文件。低置信度请人工核对。", "en": "Scan archived copies to detect invoices and extract amount, date, number and parties. Read-only; review low-confidence results."},
-    "v2.inv_scan": {"zh": "扫描发票", "en": "Scan invoices"},
-    "v2.inv_report": {"zh": "导出 CSV", "en": "Export CSV"},
+    "v2.inv_title": {"zh": "财务单据台账与一键报销包", "en": "Finance document ledger & one-click reimbursement pack"},
+    "v2.inv_hint": {"zh": "扫描归档副本，自动识别发票、银行回单、合同与对账单，提取金额、日期、业务编号与往来单位；按业务键查重、按月与往来方汇总，可一键打包成报销包。只读取副本，不动源文件。", "en": "Scan archived copies to detect invoices, bank receipts, contracts and statements, extracting amount, date, business number and parties. Deduplicate by business key, summarize by month/party, and pack a reimbursement ZIP. Read-only; source files are untouched."},
+    "v2.inv_scan": {"zh": "扫描单据", "en": "Scan documents"},
+    "v2.inv_report": {"zh": "导出识别 CSV", "en": "Export scan CSV"},
     "v2.inv_clear": {"zh": "清空结果", "en": "Clear results"},
     "v2.inv_amount": {"zh": "金额", "en": "Amount"},
     "v2.inv_date": {"zh": "开票日期", "en": "Date"},
@@ -4381,14 +5048,101 @@ V2_STRINGS = {
     "v2.inv_type": {"zh": "类型", "en": "Type"},
     "v2.inv_conf": {"zh": "置信度", "en": "Confidence"},
     "v2.inv_suggest": {"zh": "建议归档", "en": "Suggested folder"},
-    "v2.inv_empty": {"zh": "尚无识别结果，点「扫描发票」开始", "en": "No results yet. Click Scan invoices to start."},
+    "v2.inv_empty": {"zh": "尚无识别结果，点「扫描单据」开始", "en": "No results yet. Click Scan documents to start."},
     "v2.inv_count": {"zh": "共 {n} 张发票", "en": "{n} invoice(s)"},
     "v2.inv_review": {"zh": "需核对", "en": "Review"},
     "v2.inv_located": {"zh": "定位", "en": "Locate"},
     "v2.inv_scanning": {"zh": "正在扫描…", "en": "Scanning…"},
-    "v2.inv_scanned": {"zh": "已扫描 {n} 个文件，识别 {m} 张发票", "en": "Scanned {n} files, found {m} invoices"},
-    "v2.inv_scanned_trunc": {"zh": "共 {t} 个文件，本次仅扫描前 {n} 个，识别 {m} 张发票", "en": "Scanned the first {n} of {t} files, found {m} invoices"},
+    "v2.inv_scanned": {"zh": "已扫描 {n} 个文件，识别 {m} 条单据", "en": "Scanned {n} files, found {m} documents"},
+    "v2.inv_scanned_trunc": {"zh": "共 {t} 个文件，本次仅扫描前 {n} 个，识别 {m} 条单据", "en": "Scanned the first {n} of {t} files, found {m} documents"},
     "v2.inv_clear_confirm": {"zh": "清空全部发票识别结果？", "en": "Clear all invoice recognition results?"},
+    # v2.10 发票台账与一键报销包
+    "v2.inv_month": {"zh": "月份", "en": "Month"},
+    "v2.inv_month_all": {"zh": "全部月份", "en": "All months"},
+    "v2.inv_status": {"zh": "报销状态", "en": "Status"},
+    "v2.inv_status_all": {"zh": "全部状态", "en": "All statuses"},
+    "v2.inv_st_pending": {"zh": "待报销", "en": "Pending"},
+    "v2.inv_st_submitted": {"zh": "已提交", "en": "Submitted"},
+    "v2.inv_st_reimbursed": {"zh": "已报销", "en": "Reimbursed"},
+    "v2.inv_st_excluded": {"zh": "不报销", "en": "Excluded"},
+    "v2.inv_only_dup": {"zh": "仅看重复", "en": "Duplicates only"},
+    "v2.inv_only_review": {"zh": "仅需核对", "en": "Needs review only"},
+    "v2.inv_dup": {"zh": "重复", "en": "Duplicate"},
+    "v2.inv_breakdown": {"zh": "按月份 / 销售方汇总", "en": "Summary by month / seller"},
+    "v2.inv_ledger_csv": {"zh": "导出台账 CSV", "en": "Export ledger CSV"},
+    "v2.inv_pack": {"zh": "一键报销包", "en": "Reimbursement pack"},
+    "v2.inv_sum_due": {"zh": "待报销金额", "en": "Reimbursable amount"},
+    "v2.inv_sum_total": {"zh": "台账总额", "en": "Ledger total"},
+    "v2.inv_sum_dup": {"zh": "重复单据", "en": "Duplicate documents"},
+    "v2.inv_sum_review": {"zh": "需人工核对", "en": "Need review"},
+    "v2.inv_fcount": {"zh": "{n} 条", "en": "{n} document(s)"},
+    "v2.inv_status_done": {"zh": "报销状态已更新", "en": "Reimbursement status updated"},
+    "v2.inv_bad_status": {"zh": "无效的报销状态", "en": "Invalid reimbursement status"},
+    "v2.inv_pack_title": {"zh": "一键生成报销包", "en": "Create reimbursement pack"},
+    "v2.inv_pack_name": {"zh": "包名", "en": "Package name"},
+    "v2.inv_pack_name_ph": {"zh": "留空自动生成", "en": "Leave empty to auto-generate"},
+    "v2.inv_pack_csv": {"zh": "附「报销台账.csv」", "en": "Include reimbursement ledger CSV"},
+    "v2.inv_pack_mark": {"zh": "打包后把包内发票标为「已提交」", "en": "Mark packed invoices as submitted"},
+    "v2.inv_pack_go": {"zh": "生成报销包", "en": "Create pack"},
+    "v2.inv_pack_working": {"zh": "正在打包…", "en": "Packing…"},
+    "v2.inv_pack_sel": {"zh": "将打包你勾选的待报销发票（重复项已排除）。", "en": "Packs your selected pending invoices (duplicates excluded)."},
+    "v2.inv_pack_month": {"zh": "将打包 {m} 全部待报销发票（重复项已排除）。", "en": "Packs all pending invoices for {m} (duplicates excluded)."},
+    "v2.inv_pack_auto": {"zh": "未勾选且未选月份：将打包全部待报销发票（重复项已排除）。", "en": "No selection or month: packs all pending invoices (duplicates excluded)."},
+    "v2.inv_pack_pv": {"zh": "共 {n} 张发票，合计 {m}", "en": "{n} invoice(s), total {m}"},
+    "v2.inv_pack_no_valid": {"zh": "没有可打包的待报销发票，请先扫描或调整筛选", "en": "No eligible pending invoices. Scan invoices or adjust filters first."},
+    "v2.inv_pack_done": {"zh": "报销包已生成：{name}（{n} 张发票）", "en": "Reimbursement pack created: {name} ({n} invoice(s))"},
+    # v2.11 单据类型扩展与一键撤销归档
+    "v2.undo_sel": {"zh": "撤销归档", "en": "Undo archive"},
+    "v2.undo_row": {"zh": "撤销", "en": "Undo"},
+    "v2.undo_done": {"zh": "已撤销 {n} 条归档，可在回收站恢复", "en": "Undid {n} archive record(s); restore from the Recycle Bin"},
+    "v2.undo_only_archive": {"zh": "只能撤销归档目录内的副本，微信源文件不受影响", "en": "Only archived copies can be undone; WeChat source files are untouched"},
+    "v2.undo_confirm": {"zh": "确定撤销选中的 {n} 条归档？\n\n归档副本将移入应用回收站（可恢复），台账状态回退并留痕；微信源文件不受影响。\n{list}", "en": "Undo {n} archive record(s)?\n\nArchived copies move to the app Recycle Bin (restorable), ledger status rolls back with an audit trail; WeChat source files are untouched.\n{list}"},
+    "v2.inv_doc_type": {"zh": "单据类型", "en": "Document type"},
+    "v2.inv_doc_type_all": {"zh": "全部单据", "en": "All document types"},
+    "v2.inv_biz_no": {"zh": "业务编号", "en": "Business no."},
+    "v2.inv_doc_count": {"zh": "共 {n} 条单据", "en": "{n} document(s)"},
+    "v2.inv_undone": {"zh": "已撤销", "en": "Undone"},
+    "v2.dt_invoice": {"zh": "发票", "en": "Invoice"},
+    "v2.dt_receipt": {"zh": "银行回单", "en": "Bank receipt"},
+    "v2.dt_contract": {"zh": "合同", "en": "Contract"},
+    "v2.dt_statement": {"zh": "对账单", "en": "Statement"},
+    "v2.dt_reimbursement": {"zh": "报销附件", "en": "Expense attachment"},
+    "v2.dt_other": {"zh": "其他", "en": "Other"},
+    # v2.12 联系人/项目别名映射与可解释线索
+    "v2.alias_title": {"zh": "归属别名映射", "en": "Attribution alias mapping"},
+    "v2.alias_intro": {"zh": "把联系人/群名、项目及其别名保存在本地，用于解释「发送人/项目」线索；不读取微信加密数据库，置信度仅供人工核对。", "en": "Store contacts, groups, projects and their aliases locally to explain sender/project clues. We never read the encrypted WeChat database; confidence is only a hint for manual review."},
+    "v2.alias_hint": {"zh": "别名词至少 2 个字符，多个用逗号分隔；匹配基于文件名与落盘路径，绝不读取聊天数据库。", "en": "Each alias needs at least 2 characters; separate multiple aliases with commas. Matching uses filenames and paths only, never the chat database."},
+    "v2.alias_new": {"zh": "新建映射", "en": "New mapping"},
+    "v2.alias_edit": {"zh": "编辑", "en": "Edit"},
+    "v2.alias_reload": {"zh": "刷新列表", "en": "Reload list"},
+    "v2.alias_kind": {"zh": "类型", "en": "Type"},
+    "v2.alias_kind_contact": {"zh": "联系人 / 群名", "en": "Contact / Group"},
+    "v2.alias_kind_project": {"zh": "项目", "en": "Project"},
+    "v2.alias_canonical": {"zh": "规范名称", "en": "Canonical name"},
+    "v2.alias_terms": {"zh": "别名词", "en": "Aliases"},
+    "v2.alias_project": {"zh": "关联项目", "en": "Linked project"},
+    "v2.alias_note": {"zh": "备注（可选）", "en": "Note (optional)"},
+    "v2.alias_canon_ph": {"zh": "如：张三 或 华东项目", "en": "e.g. Zhang San or East China project"},
+    "v2.alias_terms_ph": {"zh": "如：张工, 张三丰, zs", "en": "e.g. Zhang Gong, zs"},
+    "v2.alias_project_ph": {"zh": "如：华东项目", "en": "e.g. East China project"},
+    "v2.alias_save": {"zh": "保存映射", "en": "Save mapping"},
+    "v2.alias_empty": {"zh": "暂无映射，点「新建映射」开始", "en": "No mappings yet. Click New mapping to start."},
+    "v2.alias_count": {"zh": "共 {n} 条映射", "en": "{n} mapping(s)"},
+    "v2.alias_canon_req": {"zh": "请填写规范名称", "en": "Canonical name is required"},
+    "v2.alias_saved": {"zh": "别名映射已保存", "en": "Alias mapping saved"},
+    "v2.alias_deleted": {"zh": "别名映射已删除", "en": "Alias mapping deleted"},
+    "v2.alias_del_confirm": {"zh": "删除这条别名映射？已标注的发送人与归档文件不受影响。", "en": "Delete this alias mapping? Existing sender labels and archived files are not affected."},
+    "v2.clue_title": {"zh": "归属线索", "en": "Attribution clue"},
+    "v2.clue_conf": {"zh": "置信度 {n}", "en": "Confidence {n}"},
+    "v2.clue_project": {"zh": "项目：{v}", "en": "Project: {v}"},
+    "v2.clue_ambiguous": {"zh": "存在冲突，建议人工核对", "en": "Conflicting clues; please review manually"},
+    "v2.clue_evidence": {"zh": "推断依据", "en": "Evidence"},
+    "v2.clue_ev_manual": {"zh": "用户手动标注：{v}", "en": "Manual label: {v}"},
+    "v2.clue_ev_alias_contact": {"zh": "联系人/群别名「{t}」→ {v}", "en": "Contact/group alias '{t}' → {v}"},
+    "v2.clue_ev_alias_project": {"zh": "项目别名「{t}」→ {v}", "en": "Project alias '{t}' → {v}"},
+    "v2.clue_ev_filename": {"zh": "文件名前缀推断：{v}（弱线索）", "en": "Filename prefix hint: {v} (weak clue)"},
+    "v2.clue_ev_conflict": {"zh": "多条线索冲突，未自动确定归属", "en": "Conflicting clues; attribution not auto-decided"},
+    "v2.clue_ev_unknown": {"zh": "无来源线索（不读取微信加密数据库）", "en": "No source clue (encrypted WeChat database is never read)"},
 }
 
 
@@ -4572,6 +5326,16 @@ class Handler(BaseHTTPRequestHandler):
                 if s:
                     values.add(s)
             return self.send_json({"marks": marks, "values": sorted(values)})
+        if path == "/api/aliases":
+            with ALIASES_LOCK:
+                groups = list(ALIASES)
+            return self.send_json({"groups": groups})
+        if path == "/api/clue":
+            p = qs.get("path", [""])[0]
+            if not p or not os.path.exists(p):
+                return self.send_json({"ok": False, "error": "invalid path"})
+            return self.send_json({"ok": True,
+                                   "clue": sender_explain(p, os.path.basename(p))})
         if path == "/api/tags":
             with TAGS_LOCK:
                 marks = {k: list(v) for k, v in TAGS.items()}
@@ -4599,6 +5363,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/csv; charset=utf-8")
             self.send_header("Content-Disposition",
                              "attachment; filename*=UTF-8''invoices.csv")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/api/invoice/ledger":
+            return self.send_json(invoice_ledger())
+        if path == "/api/invoice/ledger.csv":
+            data = invoice_ledger_csv().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             "attachment; filename*=UTF-8''invoice-ledger.csv")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
@@ -4791,7 +5568,19 @@ class Handler(BaseHTTPRequestHandler):
                     SENDERS.pop(ap, None)
                 ok = save_senders()
             return self.send_json({"ok": ok, "sender": val,
-                                   "auto": infer_sender(os.path.basename(p)) if not val else ""})
+                                   "auto": infer_sender(os.path.basename(p)) if not val else "",
+                                   "clue": sender_explain(ap, os.path.basename(p))})
+        if path == "/api/aliases/save":
+            ok = save_aliases(data.get("groups"))
+            if ok:
+                track_event("alias_save", n=len(ALIASES))
+            return self.send_json({"ok": ok, "groups": list(ALIASES)})
+        if path == "/api/aliases/delete":
+            aid = str(data.get("id") or "")
+            with ALIASES_LOCK:
+                kept = [g for g in ALIASES if g.get("id") != aid]
+            ok = save_aliases(kept) if aid else False
+            return self.send_json({"ok": ok, "groups": list(ALIASES)})
         if path == "/api/tag/set":
             p = data.get("path", "")
             if not isinstance(p, str) or not p or not os.path.exists(p):
@@ -4920,6 +5709,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/trash/purge":
             tids = [x for x in data.get("ids", []) if isinstance(x, str)]
             return self.send_json(app_trash_purge(tids))
+        if path == "/api/archive/undo":
+            paths = [p for p in data.get("paths", []) if isinstance(p, str)]
+            return self.send_json(archive_undo(paths))
         # ---- v2.6 加密保险箱 ----
         if path == "/api/vault/init":
             return self.send_json(_vault().init(str(data.get("password", ""))))
@@ -4958,6 +5750,16 @@ class Handler(BaseHTTPRequestHandler):
             with INVOICE_LOCK:
                 ok = save_invoices([])
             return self.send_json({"ok": ok})
+        if path == "/api/invoice/status":
+            return self.send_json(invoice_status(data.get("paths") or data.get("path"),
+                                                 str(data.get("status", "")),
+                                                 str(data.get("note", ""))))
+        if path == "/api/invoice/pack":
+            return self.send_json(invoice_pack(
+                paths=data.get("paths"), month=str(data.get("month", "")),
+                title=str(data.get("title", "")), password=str(data.get("password", "")),
+                include_csv=bool(data.get("include_csv", True)),
+                mark_submitted=bool(data.get("mark_submitted", False))))
         if path == "/api/apply":
             paths = [p for p in data.get("paths", []) if isinstance(p, str) and os.path.exists(p)]
             root = dest_dir()
@@ -4979,6 +5781,7 @@ class Handler(BaseHTTPRequestHandler):
                             i += 1
                         target = os.path.join(outdir, f"{base} ({i}){ext}")
                     shutil.copy2(p, target)
+                    record_archive(p, target, rule="manual_apply", rule_name="手动归类")
                     copied += 1
                 except Exception as e:
                     errors.append(f"{os.path.basename(p)}: {e}")

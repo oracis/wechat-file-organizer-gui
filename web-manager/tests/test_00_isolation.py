@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """测试基础设施自检：确认沙箱真的隔离，不会读写用户真实数据。"""
 import os
+import shutil
 import sys
 import unittest
 
@@ -32,16 +33,37 @@ class TestSandboxIsolation(unittest.TestCase):
         self.assertEqual(m.CFG, self.original_cfg)
 
     def test_no_write_into_real_state_dir(self):
-        # 真实状态目录（若存在）在测试前后条目不变
+        # 真实状态目录（若存在）在测试前后条目、大小与修改时间均不变
         real = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer")
-        before = sorted(os.listdir(real)) if os.path.isdir(real) else None
+
+        def snapshot():
+            if not os.path.isdir(real):
+                return None
+            out = {}
+            for name in sorted(os.listdir(real)):
+                p = os.path.join(real, name)
+                if os.path.isfile(p):
+                    st = os.stat(p)
+                    out[name] = (st.st_mtime_ns, st.st_size)
+                else:
+                    out[name] = ("dir", sorted(os.listdir(p)))
+            return out
+
+        before = snapshot()
         with sandbox.Sandbox() as sb:
             p = sb.mkfile("a.pdf", b"A")
+            dst = os.path.join(sb.dest, "a.pdf")
+            shutil.copy2(p, dst)
+            m.record_archive(p, dst, rule="iso-test", rule_name="iso")
             m.backup_create([p])
             m.write_report("test", [], [])
             m.track_event("test", n=1)
             m.set_tags(p, ["x"])
-        after = sorted(os.listdir(real)) if os.path.isdir(real) else None
+            m.save_rules()
+            m.save_senders()
+            m.save_aliases([])
+            m.save_invoices([])
+        after = snapshot()
         self.assertEqual(before, after, "测试写入了用户真实状态目录")
 
 

@@ -32,6 +32,7 @@ PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
     "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
+    "ARCHIVE_LOG_PATH", "ALIASES_PATH",
 )
 
 # 导入时的初始任务状态，用于每个用例前重置
@@ -88,6 +89,7 @@ class Sandbox:
         self._cfg_backup = dict(m.CFG)
         self._tags_backup = dict(m.TAGS)
         self._senders_backup = dict(m.SENDERS)
+        self._aliases_backup = list(m.ALIASES)
         self._rules_backup = list(m.RULES)
 
         mapping = {
@@ -106,6 +108,8 @@ class Sandbox:
             "SHARE_DIR": os.path.join(self.state, "shares"),
             "SHARE_HISTORY": os.path.join(self.state, "share_history.json"),
             "TOKEN_PATH": os.path.join(self.state, "web.token"),
+            "ARCHIVE_LOG_PATH": os.path.join(self.state, "archive_log.jsonl"),
+            "ALIASES_PATH": os.path.join(self.state, "aliases.json"),
         }
         for name, value in mapping.items():
             self._attr_backup[name] = getattr(m, name)
@@ -116,6 +120,7 @@ class Sandbox:
                       "source_dirs": [self.src], "lang": "zh"})
         m.TAGS.clear()
         m.SENDERS.clear()
+        m.ALIASES.clear()
         m.RULES.clear()
 
         self._detect_backup = m.detect_sources
@@ -287,6 +292,7 @@ class Sandbox:
             m.TAGS.update(self._tags_backup)
             m.SENDERS.clear()
             m.SENDERS.update(self._senders_backup)
+            m.ALIASES = list(self._aliases_backup)
             m.RULES[:] = self._rules_backup
             m._VAULT_SESSION["root"] = None
             m._VAULT_SESSION["obj"] = None
