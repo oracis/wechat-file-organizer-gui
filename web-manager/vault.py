@@ -118,6 +118,7 @@ class Vault:
         self._key = None                   # (enc_key, mac_key)，lock() 清除
         self._manifest = None              # 解锁后的明文清单 dict
         self._opened = []                  # open() 解密明文：(fid, path, 唯一子目录, 外层工作目录)
+        self._cleanup_failed = []          # 清理失败的明文路径，保留以便重试与汇报
         self._lock = threading.RLock()
         # 实现级二次确认校验器：缺省为 None，即拒绝一切永久删除（不依赖浏览器 confirm）
         self.confirm_verifier = confirm_verifier
@@ -152,18 +153,27 @@ class Vault:
         return {"exists": self.exists(), "unlocked": self.unlocked(),
                 "count": len(self._manifest.get("files", [])) if self.unlocked() else 0}
 
+    def opened_paths(self):
+        """返回本会话 open() 解密出的临时明文路径，供查看器授权白名单使用。"""
+        with self._lock:
+            return [p for _, p, _, _ in self._opened]
+
     def lock(self):
         with self._lock:
             cleaned = self.cleanup_temp()
             self._key = None
             self._manifest = None
-            return {"ok": True, "cleaned": cleaned}
+            res = {"ok": True, "cleaned": cleaned}
+            if self._cleanup_failed:
+                res["cleanup_failed"] = list(self._cleanup_failed)
+            return res
 
     def cleanup_temp(self, path=None, fid=None):
         """清理 open() 解密出的临时明文，并尝试删除已空的工作目录。
 
         path/fid 均为空时清理全部；返回实际删除的文件数。
-        锁定保险箱、删除条目或打开失败时调用，避免明文长期残留在临时目录。
+        删除失败时保留 tracking 记录并记入 _cleanup_failed，供后续重试与
+        lock() 显式汇报，绝不静默丢失明文路径。
         """
         with self._lock:
             cleaned = 0
@@ -183,8 +193,10 @@ class Vault:
                     if p and os.path.isfile(p):
                         os.remove(p)
                         cleaned += 1
-                except Exception:
-                    pass
+                except Exception as e:
+                    keep.append(item)
+                    self._cleanup_failed.append({"path": p, "error": str(e)})
+                    continue
                 for d in (sub, outer):
                     try:
                         if d and os.path.isdir(d) and not os.listdir(d):

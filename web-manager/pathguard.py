@@ -108,3 +108,80 @@ def guard_destination(path, allowed_roots, denied_roots=()):
     if not any(is_within(c, a) for a in allowed_roots or ()):
         return False, "outside_authorized_root"
     return True, ""
+
+
+def is_network_path(path):
+    """识别 UNC / 网络挂载路径（fail-closed：判不准时按网络路径处理）。"""
+    p = str(path or "")
+    if not p or "\x00" in p:
+        return True
+    if p.startswith("\\\\") or p.startswith("//"):
+        return True
+    if os.name == "nt":
+        import ctypes
+        try:
+            drive = os.path.splitdrive(os.path.abspath(p))[0] + "\\"
+            if ctypes.windll.kernel32.GetDriveTypeW(drive) == 4:  # DRIVE_REMOTE
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def guard_delete_target(path, allowed_roots, denied_roots=()):
+    """校验移入系统回收站/永久删除的目标（文件或目录）。
+
+    必须在允许根之内且不等于根本身，绝不可落在微信源目录或网络路径。
+    """
+    c = canonical(path)
+    if not c:
+        return False, "invalid_path"
+    if not os.path.exists(c):
+        return False, "not_found"
+    if is_network_path(path):
+        return False, "network_path"
+    roots = [canonical(x) for x in allowed_roots or ()]
+    roots = [x for x in roots if x]
+    if os.path.normcase(c) in [os.path.normcase(x) for x in roots]:
+        return False, "root_itself_protected"
+    for d in denied_roots or ():
+        if is_same_or_within(c, d):
+            return False, "source_file_protected"
+    if not any(is_within(c, a) for a in roots):
+        return False, "outside_authorized_root"
+    return True, ""
+
+
+def guard_output_dir(path, allowed_roots, denied_roots=()):
+    """校验写入目标目录：必须在已授权根内（或等于根），非网络路径、非源目录。"""
+    c = canonical(path)
+    if not c or os.path.isfile(c):
+        return False, "invalid_dir"
+    if is_network_path(path):
+        return False, "network_path"
+    for d in denied_roots or ():
+        if is_same_or_within(c, d):
+            return False, "source_file_protected"
+    roots = [canonical(x) for x in allowed_roots or ()]
+    roots = [x for x in roots if x]
+    if not any(os.path.normcase(c) == os.path.normcase(a) or is_within(c, a)
+               for a in roots):
+        return False, "outside_authorized_root"
+    return True, ""
+
+
+def guard_manifest_rel(rel, root):
+    """校验备份清单中的相对路径，拒绝绝对路径、盘符、.. 与逃逸符号链接。
+
+    返回 (ok, 解析后的真实路径)。
+    """
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return False, ""
+    if os.path.isabs(rel) or (len(rel) > 1 and rel[1] == ":"):
+        return False, ""
+    parts = [x for x in rel.replace("\\", "/").split("/") if x != "."]
+    if not parts or any(x in ("..", "") for x in parts):
+        return False, ""
+    p = os.path.join(root, *parts)
+    c = canonical(p)
+    return bool(c and is_within(c, root)), c

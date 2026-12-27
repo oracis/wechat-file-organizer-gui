@@ -47,6 +47,8 @@ class _ProcStub:
         self.args = args
         self.kwargs = kwargs
         self.returncode = 0
+        self.stdout = b""
+        self.stderr = b""
 
     def wait(self, timeout=None):
         return 0
@@ -68,6 +70,14 @@ class _SubprocessShim:
     def Popen(self, *args, **kwargs):
         self._calls.append((args, kwargs))
         return _ProcStub(args, kwargs)
+
+    def run(self, args, **kwargs):
+        # 仅桩掉系统查看器命令，其他 run（如 OCR）仍走真实实现
+        first = args[0] if isinstance(args, (list, tuple)) and args else ""
+        if first in ("open", "xdg-open", "explorer"):
+            self._calls.append(((args,), kwargs))
+            return _ProcStub((args,), kwargs)
+        return self._real.run(args, **kwargs)
 
 
 class Sandbox:

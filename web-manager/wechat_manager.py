@@ -804,10 +804,11 @@ def _run_cmd(args, timeout=90):
         _OCR_LAST_ERR = "invalid command arguments"
         return ""
     try:
-        kw = {"shell": False}
+        kw = {}
         if os.name == "nt":
             kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        p = subprocess.run(args, capture_output=True, timeout=timeout, **kw)
+        p = subprocess.run(list(args), capture_output=True, timeout=timeout,
+                           shell=False, **kw)
         raw = p.stdout or b""
         out = raw.decode("utf-8", "replace").strip()
         if "\ufffd" in out:
@@ -1380,15 +1381,129 @@ def invoice_pack(paths=None, month="", title="", password="",
     return res
 
 
+# ---------------- v2.12.2 统一路径授权（实现级边界） ----------------
+def _app_roots():
+    """应用自有数据根目录（不含微信源目录，随沙箱重定向动态生效）。"""
+    roots = [TRASH_DIR, BACKUP_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR,
+             os.path.dirname(CONFIG_PATH), dest_dir()]
+    out = []
+    for p in roots:
+        c = pathguard.canonical(p)
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def _registered_backup_roots():
+    """已显式登记的自定义备份根目录。"""
+    out = []
+    for p in _load_backup_dirs():
+        c = pathguard.canonical(p)
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def _source_roots_guard():
+    """禁止删除/回收的微信源目录（自动探测 + 手动配置）。"""
+    out = []
+    for p in all_source_roots() + list((CFG or {}).get("source_dirs") or []):
+        c = pathguard.canonical(p)
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def _input_roots():
+    """允许读取/复制的权威根：微信接收目录 + 归档目录 + 应用自有目录 + 已登记备份根。"""
+    out = []
+    for p in _app_roots() + _registered_backup_roots() + _source_roots_guard():
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _output_roots():
+    """允许写入的权威根：归档目录 + 应用自有目录 + 已登记备份根。"""
+    out = []
+    for p in _app_roots() + _registered_backup_roots():
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _delete_roots():
+    """允许移入回收站的权威根：仅应用自有目录与已登记备份根，永不含微信源目录。"""
+    return [p for p in _output_roots() if p not in _source_roots_guard()]
+
+
+def _guard_input(path):
+    """校验输入文件属于授权根，且穿透符号链接后仍在根内。"""
+    return pathguard.guard_file(path, _input_roots(), ())
+
+
+def _guard_delete(path):
+    """校验删除目标属于应用自有副本，且绝不在微信源目录。"""
+    return pathguard.guard_delete_target(path, _delete_roots(), _source_roots_guard())
+
+
+def _policy_dest_ok(dest):
+    """自定义输出目录的显式策略：非网络、非源目录、非盘符/系统根目录。"""
+    c = pathguard.canonical(dest)
+    if not c or pathguard.is_network_path(dest):
+        return False
+    if any(pathguard.is_same_or_within(c, s) for s in _source_roots_guard()):
+        return False
+    drive = os.path.splitdrive(c)[0]
+    if os.path.normcase(c) in (os.path.normcase(drive + os.sep),
+                               os.path.normcase(os.sep)):
+        return False
+    if os.name == "nt":
+        low = os.path.normcase(c)
+        for bad in ("windows", "program files", "program files (x86)",
+                    "programdata", "$recycle.bin", "system volume information"):
+            prefix = os.path.normcase(drive + os.sep + bad)
+            if low == prefix or low.startswith(prefix + os.sep):
+                return False
+    return True
+
+
+def _guard_output_dir(dest, auto_register=False):
+    """校验写入目标目录在已授权根内；自定义目录须先通过显式策略并登记。"""
+    ok, reason = pathguard.guard_output_dir(dest, _output_roots(),
+                                            _source_roots_guard())
+    if ok:
+        return True, ""
+    if auto_register and _policy_dest_ok(dest):
+        _remember_backup_dir(dest)
+        return True, ""
+    return False, reason
+
+
 def to_recycle_bin(paths):
-    """Windows 回收站（FOF_ALLOWUNDO）。返回 (成功数, 失败列表)。"""
-    paths = [p for p in paths if p and os.path.exists(p)]
+    """Windows 回收站（FOF_ALLOWUNDO）。
+
+    实现级守卫：每个目标必须经 _guard_delete 校验（真实路径落在应用自有
+    根内且不在微信源目录/网络路径），否则直接拒绝、绝不下传 Shell API。
+    fail-closed：仅使用 FOF_ALLOWUNDO，任何失败或中断都保留源文件。
+    返回 (成功数, 失败列表)。
+    """
+    clean, rejects = [], []
+    for p in paths or []:
+        if not isinstance(p, str) or not p:
+            continue
+        ok, reason = _guard_delete(p)
+        if ok:
+            clean.append(p)
+        else:
+            rejects.append((p, reason))
+    paths = [p for p in clean if os.path.exists(p)]
     if not paths:
-        return 0, []
+        return 0, rejects
     try:
         shell32 = ctypes.windll.shell32
     except Exception:
-        return 0, [(p, i18n.t("web.err_recycle_unavailable")) for p in paths]
+        return 0, rejects + [(p, i18n.t("web.err_recycle_unavailable")) for p in paths]
 
     class SHFILEOPSTRUCT(ctypes.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
@@ -1401,13 +1516,14 @@ def to_recycle_bin(paths):
     op.wFunc = 3  # FO_DELETE
     op.pFrom = "\0".join(paths) + "\0\0"
     op.pTo = None
+    # FOF_ALLOWUNDO 必须置位；不设置任何永久删除/跳过回收站标志
     op.fFlags = 0x40 | 0x10 | 0x0400 | 0x0004
     rc = shell32.SHFileOperationW(ctypes.byref(op))
     if rc == 0 and not op.fAnyOperationsAborted:
-        return len(paths), []
+        return len(paths), rejects
     fails = [(p, i18n.t("web.err_code").format(rc=rc))
              for p in paths if os.path.exists(p)]
-    return len(paths) - len(fails), fails
+    return len(paths) - len(fails), rejects + fails
 
 
 # ---------------- v2: 源目录 / 扫描任务 ----------------
@@ -2028,9 +2144,16 @@ def _find_file_meta(path):
 
 def backup_create(paths, dest="", template="", keep_rel=False):
     """手动备份：把勾选文件复制到独立任务目录，写 manifest.json 支持恢复。
-    只复制不移动，微信源文件与归档源文件都不受影响。"""
+    只复制不移动，微信源文件与归档源文件都不受影响；输入与目标均经路径守卫。"""
+    valid = [p for p in (paths or []) if isinstance(p, str)
+             and _guard_input(p)[0] and os.path.isfile(p)]
+    if not valid:
+        return {"ok": False, "error": "no valid files", "n": 0}
     _backup_root()
     dest = os.path.abspath(dest) if dest else BACKUP_DIR
+    ok_dest, reason = _guard_output_dir(dest, auto_register=True)
+    if not ok_dest:
+        return {"ok": False, "error": reason}
     try:
         os.makedirs(dest, exist_ok=True)
     except Exception as e:
@@ -2044,9 +2167,7 @@ def backup_create(paths, dest="", template="", keep_rel=False):
         return {"ok": False, "error": str(e)}
     saved, failed = [], []
     seen = {}
-    for p in paths:
-        if not isinstance(p, str) or not os.path.isfile(p):
-            continue
+    for p in valid:
         try:
             meta = _find_file_meta(p)
             name = os.path.basename(p)
@@ -2260,7 +2381,8 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
     所有校验均在触碰磁盘之前完成：缺加密组件、密码过短、无有效文件时不会
     创建保存目录或留下任何文件。打包本身由 share.build_zip 原子写入。
     """
-    valid = [p for p in (paths or []) if isinstance(p, str) and _in_archive(p)]
+    valid = [p for p in (paths or []) if isinstance(p, str)
+             and _in_archive(p) and _guard_input(p)[0]]
     if not valid:
         return {"ok": False, "error": _v2t("v2.share_no_valid"), "n": 0}
     if password and not share.can_encrypt():
@@ -2271,6 +2393,9 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
         return {"ok": False, "error": _v2t("v2.share_pwd_weak"), "n": 0}
 
     dest = os.path.abspath(dest) if dest else SHARE_DIR
+    ok_dest, reason = _guard_output_dir(dest, auto_register=True)
+    if not ok_dest:
+        return {"ok": False, "error": reason, "n": 0}
     base = str(name or "").strip()
     if base:
         base = re.sub(r'[\\/:*?"<>|]', "", base).strip(" .")
@@ -2355,20 +2480,34 @@ def _backup_meta(bid):
 
 
 def backup_restore(bid):
-    """恢复到原路径：文件已存在则不覆盖，另存为 (1)。复制而非移动，备份保留。"""
+    """恢复到原路径：文件已存在则不覆盖，另存为 (1)。复制而非移动，备份保留。
+
+    清单 rel 必须经 realpath containment 校验不得逃逸任务目录；orig 必须落在
+    微信源目录或归档目录之内，防止篡改清单向任意系统路径写文件。
+    """
     meta, task_dir = _backup_meta(bid)
     if not meta:
         return {"ok": False, "error": "backup not found"}
+    restore_roots = []
+    for r in list(all_source_roots()) + [dest_dir()]:
+        c = pathguard.canonical(r)
+        if c and c not in restore_roots:
+            restore_roots.append(c)
     restored, failed = [], []
     for x in meta.get("files", []):
-        src = os.path.join(task_dir, x.get("rel", "").replace("/", os.sep))
+        ok_rel, src = pathguard.guard_manifest_rel(x.get("rel", ""), task_dir)
         orig = x.get("orig", "")
-        if not os.path.isfile(src) or not orig:
+        if not ok_rel or not src or not os.path.isfile(src) or not orig:
+            continue
+        oc = pathguard.canonical(orig)
+        if not oc or not any(os.path.normcase(oc) == os.path.normcase(r)
+                             or pathguard.is_within(oc, r) for r in restore_roots):
+            failed.append({"path": orig, "error": "outside_restore_root"})
             continue
         try:
-            target = orig
+            target = oc
             if os.path.exists(target):
-                base, ext = os.path.splitext(orig)
+                base, ext = os.path.splitext(oc)
                 i = 1
                 while os.path.exists(f"{base} ({i}){ext}"):
                     i += 1
@@ -2702,37 +2841,79 @@ def _in_archive(path):
     return ap.lower().startswith(base.lower() + os.sep)
 
 
+_EXECUTABLE_EXTS = frozenset(
+    (".exe", ".bat", ".cmd", ".com", ".ps1", ".scr", ".msi", ".vbs", ".js", ".jar"))
+
+
+def _launch_external(cmd):
+    """以显式参数列表 + shell=False 启动系统查看器，不使用 Popen。"""
+    if (not isinstance(cmd, (list, tuple)) or not cmd
+            or not all(isinstance(x, str) and x and "\x00" not in x for x in cmd)):
+        return False
+    try:
+        subprocess.run(list(cmd), shell=False, capture_output=True, timeout=8)
+    except subprocess.TimeoutExpired:
+        pass  # xdg-open 等桌面命令可能等待图形会话，超时不视为失败
+    except Exception:
+        return False
+    return True
+
+
+def _within_authorized_open(path):
+    """打开/定位目标必须落在已授权根内（含根目录本身），或为本次会话解密明文。"""
+    c = pathguard.canonical(path)
+    if not c or pathguard.is_network_path(path):
+        return False
+    if c in [pathguard.canonical(x) for x in _vault().opened_paths()]:
+        return True
+    return any(os.path.normcase(c) == os.path.normcase(r)
+               or pathguard.is_within(c, r) for r in _input_roots())
+
+
 def open_folder(path):
     """用系统文件管理器打开目录（跨平台：Windows / macOS / Linux）。"""
-    p = os.path.abspath(path)
+    p = pathguard.canonical(path)
+    if not p or not os.path.isdir(p) or not _within_authorized_open(p):
+        return False
     if sys.platform.startswith("win"):
-        os.startfile(p)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", p])
-    else:
-        subprocess.Popen(["xdg-open", p])
+        if hasattr(os, "startfile"):
+            os.startfile(p)
+            return True
+        return False
+    if sys.platform == "darwin":
+        return _launch_external(["open", p])
+    return _launch_external(["xdg-open", p])
 
 
 def open_in_os(path):
-    """用系统默认程序打开文件（跨平台：Windows / macOS / Linux）。"""
-    p = os.path.abspath(path)
+    """用系统默认程序打开文件；拒绝可执行内容，且仅限授权根内的文件。"""
+    ok, _ = _guard_input(path)
+    if (not ok and pathguard.canonical(path) not in
+            [pathguard.canonical(x) for x in _vault().opened_paths()]):
+        return False
+    if os.path.splitext(path)[1].lower() in _EXECUTABLE_EXTS:
+        return False
+    p = pathguard.canonical(path)
     if sys.platform.startswith("win"):
-        os.startfile(p)
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", p])
-    else:
-        subprocess.Popen(["xdg-open", p])
+        if hasattr(os, "startfile"):
+            os.startfile(p)
+            return True
+        return False
+    if sys.platform == "darwin":
+        return _launch_external(["open", p])
+    return _launch_external(["xdg-open", p])
 
 
 def reveal_in_os(path):
     """在系统文件管理器中定位指定文件（跨平台）。"""
-    p = os.path.normpath(os.path.abspath(path))
+    p = pathguard.canonical(path)
+    if not p or not _within_authorized_open(p):
+        return False
     if sys.platform.startswith("win"):
-        subprocess.Popen(["explorer", "/select,", p])
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", p])
-    else:
-        subprocess.Popen(["xdg-open", os.path.dirname(p)])
+        return _launch_external(["explorer", "/select,", p])
+    if sys.platform == "darwin":
+        return _launch_external(["open", "-R", p])
+    return _launch_external(["xdg-open", os.path.dirname(p)])
 
 
 # ---------------- HTML ----------------
@@ -2990,7 +3171,7 @@ V2_STRINGS = {
     "v2.share_locate_q": {"zh": "打包完成，是否打开所在文件夹？", "en": "ZIP created. Open its folder?"},
     "v2.share_empty_cat": {"zh": "该分类没有可打包的已整理文件", "en": "No organized files in this category to pack"},
     "v2.tab_rules": {"zh": "归档规则", "en": "Rules"},
-    "v2.rule_intro": {"zh": "按发送人 / 群名、文件类型、时间条件把微信接收文件归档到指定子目录；只复制副本，不改动源文件。勾选「扫描后自动执行」的规则会在扫描完成后自动运行。", "en": "Archive received WeChat files into subfolders by sender/group, file type and date. Only copies are made; source files stay untouched. Rules marked Auto run after each scan."},
+    "v2.rule_intro": {"zh": "按发送人 / 群名、文件类型、时间条件把微信接收文件归档到指定子目录；只复制副本，不改动源文件。仅当用户手动勾选「扫描后执行」时，才会按该规则复制副本。", "en": "Archive received WeChat files into subfolders by sender/group, file type and date. Only copies are made; source files stay untouched. Optional post-scan copy rules run only when explicitly enabled by the user."},
     "v2.rule_dest": {"zh": "归档位置", "en": "Archive location"},
     "v2.rule_new": {"zh": "新建规则", "en": "New rule"},
     "v2.rule_edit": {"zh": "编辑规则", "en": "Edit rule"},
@@ -3524,26 +3705,32 @@ class Handler(BaseHTTPRequestHandler):
             ok = 0
             errs = []
             for p in paths:
-                try:
-                    os.startfile(p)
+                if not open_in_os(p):
+                    errs.append("outside_authorized_root_or_executable")
+                else:
                     ok += 1
-                except Exception as e:
-                    errs.append(str(e))
-            return self.send_json({"ok": not errs, "n": ok, "error": "; ".join(errs)})
+            return self.send_json({"ok": not errs and ok > 0, "n": ok, "error": "; ".join(errs)})
         if path == "/api/reveal":
             p = data.get("path", "")
             if not isinstance(p, str) or not os.path.exists(p):
                 return self.send_json({"ok": False,
                                        "error": i18n.t("web.err_file_missing")})
-            try:
-                reveal_in_os(os.path.normpath(p))
-                return self.send_json({"ok": True})
-            except Exception as e:
-                return self.send_json({"ok": False, "error": str(e)})
+            if not reveal_in_os(os.path.normpath(p)):
+                return self.send_json({"ok": False, "error": "outside_authorized_root"})
+            return self.send_json({"ok": True})
         if path == "/api/trash":
+            # 遗留端点：与 app_trash_add 共用同一权威路径守卫，绝不删微信源文件
             paths = [p for p in data.get("paths", []) if isinstance(p, str)]
-            n, fails = to_recycle_bin(paths)
-            return self.send_json({"ok": not fails, "n": n, "fails": fails})
+            clean, fails = [], []
+            for p in paths:
+                ok, reason = _guard_delete(p)
+                if ok:
+                    clean.append(p)
+                else:
+                    fails.append({"path": p, "error": reason})
+            n, rf = to_recycle_bin(clean)
+            fails.extend({"path": x, "error": e} for x, e in rf)
+            return self.send_json({"ok": not fails and not rf, "n": n, "fails": fails})
         if path == "/api/scan":
             # 兼容旧调用：启动后台任务，UI 用 /api/scan/status 轮询
             started = start_scan(data.get("opts") or {})
@@ -3629,13 +3816,17 @@ class Handler(BaseHTTPRequestHandler):
                 track_event(ev[:40], **props)
             return self.send_json({"ok": True})
         if path == "/api/export":
-            paths = [p for p in data.get("paths", []) if isinstance(p, str) and os.path.isfile(p)][:200]
+            raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)][:200]
+            paths = [p for p in raw_paths if _guard_input(p)[0] and os.path.isfile(p)]
             template = str(data.get("template", "") or "")
             dest = str(data.get("dest", "") or "").strip()
             if not paths:
                 return self.send_json({"ok": False, "error": "no valid files"})
             if not dest:
                 dest = dest_dir()
+            ok_dest, reason = _guard_output_dir(dest, auto_register=True)
+            if not ok_dest:
+                return self.send_json({"ok": False, "error": reason})
             try:
                 os.makedirs(dest, exist_ok=True)
             except Exception as e:
@@ -3777,7 +3968,9 @@ class Handler(BaseHTTPRequestHandler):
             res = _vault().open(str(data.get("id", "")))
             if res.get("ok") and os.path.isfile(res.get("path", "")):
                 try:
-                    open_in_os(res["path"])
+                    if not open_in_os(res["path"]):
+                        _vault().cleanup_temp(path=res["path"])
+                        return self.send_json({"ok": False, "error": "outside_authorized_root_or_executable"})
                 except Exception as e:
                     _vault().cleanup_temp(path=res["path"])
                     return self.send_json({"ok": False, "error": str(e)})

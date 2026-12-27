@@ -171,7 +171,8 @@ def run_web_server():
     if wd not in sys.path:
         sys.path.insert(0, wd)
     for name in ("i18n", "vault", "invoice", "share", "alias", "pathguard",
-                 "web_ui", "wechat_manager", "content_index"):
+                 "web_style", "web_app", "web_app_v2", "web_ui",
+                 "wechat_manager", "content_index"):
         sys.modules.pop(name, None)
     script = web_script()
     if not os.path.isfile(script):

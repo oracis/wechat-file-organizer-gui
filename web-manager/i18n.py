@@ -1005,7 +1005,7 @@ STRINGS.update({
     "web.err_unknown": {"zh": "未知错误", "en": "Unknown error"},
     "web.err_file_missing": {"zh": "文件不存在", "en": "File not found"},
     "web.err_recycle_unavailable": {
-        "zh": "回收站接口不可用", "en": "Recycle Bin API unavailable",
+        "zh": "回收站功能不可用", "en": "Recycle Bin unavailable",
     },
     "web.err_code": {"zh": "错误码 {rc}", "en": "Error code {rc}"},
     "web.toast_opened": {"zh": "已打开 {n} 个文件", "en": "Opened {n} files"},
