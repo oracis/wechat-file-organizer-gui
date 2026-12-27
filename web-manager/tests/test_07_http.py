@@ -572,7 +572,7 @@ class TestSameOriginGuard(HttpCase):
             "Host": "127.0.0.1:%d" % self.sb.port,
         }, auth=False)
         self.assertEqual(st, 401)
-        self.assertIn(b"token", body.lower())
+        self.assertIn(b"session authorization", body.lower())
         st, _b = self.raw("GET", "/", {
             "Host": "127.0.0.1:%d" % self.sb.port,
         }, auth=False)

@@ -28,8 +28,8 @@ class TestTrashAdd(unittest.TestCase):
 
     def test_duplicate_names_in_one_batch(self):
         with Sandbox() as sb:
-            a = sb.mkfile("x/a.pdf", b"AAA")
-            b = sb.mkfile("y/a.pdf", b"BBB")
+            a = sb.mkfile("x/a.pdf", b"AAA", base=sb.dest)
+            b = sb.mkfile("y/a.pdf", b"BBB", base=sb.dest)
             res = m.app_trash_add([a, b])
             self.assertEqual(res["n"], 2)
             box = os.path.join(m.TRASH_DIR, res["id"])
@@ -45,7 +45,7 @@ class TestTrashAdd(unittest.TestCase):
 
     def test_report_written(self):
         with Sandbox() as sb:
-            p = sb.mkfile("a.pdf", b"A")
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
             m.app_trash_add([p], reason="multi")
             reports = m.list_reports()
             self.assertEqual(reports[0]["action"], "trash")
@@ -66,14 +66,14 @@ class TestTrashRestore(unittest.TestCase):
 
     def test_restore_collision_uses_suffix(self):
         with Sandbox() as sb:
-            p = sb.mkfile("a.pdf", b"OLD")
+            p = sb.mkfile("a.pdf", b"OLD", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
-            sb.mkfile("a.pdf", b"NEW")  # 原位又被占用
+            sb.mkfile("a.pdf", b"NEW", base=sb.dest)  # 原位又被占用
             res = m.app_trash_restore([tid])
             self.assertEqual(res["n"], 1)
-            target = os.path.join(sb.src, "a (1).pdf")
+            target = os.path.join(sb.dest, "a (1).pdf")
             self.assertEqual(sb.read(target), b"OLD")
-            self.assertEqual(sb.read(os.path.join(sb.src, "a.pdf")), b"NEW")
+            self.assertEqual(sb.read(os.path.join(sb.dest, "a.pdf")), b"NEW")
 
     def test_restore_missing_task_is_noop(self):
         with Sandbox():
@@ -81,14 +81,14 @@ class TestTrashRestore(unittest.TestCase):
 
     def test_restore_twice_only_first_works(self):
         with Sandbox() as sb:
-            p = sb.mkfile("a.pdf", b"A")
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
             self.assertEqual(m.app_trash_restore([tid])["n"], 1)
             self.assertEqual(m.app_trash_restore([tid])["n"], 0)
 
     def test_restore_report(self):
         with Sandbox() as sb:
-            p = sb.mkfile("a.pdf", b"A")
+            p = sb.mkfile("a.pdf", b"A", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
             m.app_trash_restore([tid])
             self.assertEqual(m.list_reports()[0]["action"], "restore")
@@ -97,8 +97,8 @@ class TestTrashRestore(unittest.TestCase):
 class TestTrashListAndPurge(unittest.TestCase):
     def test_list_order_and_fields(self):
         with Sandbox() as sb:
-            p1 = sb.mkfile("a.pdf", b"A")
-            p2 = sb.mkfile("b.pdf", b"B")
+            p1 = sb.mkfile("a.pdf", b"A", base=sb.dest)
+            p2 = sb.mkfile("b.pdf", b"B", base=sb.dest)
             t1 = m.app_trash_add([p1], reason="first")["id"]
             t2 = m.app_trash_add([p2], reason="second")["id"]
             items = m.app_trash_list()
@@ -107,7 +107,7 @@ class TestTrashListAndPurge(unittest.TestCase):
 
     def test_purge_removes_files_and_box(self):
         with Sandbox() as sb:
-            p = sb.mkfile("a.pdf", b"AAA")
+            p = sb.mkfile("a.pdf", b"AAA", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
             stored = os.path.join(m.TRASH_DIR, tid, "a.pdf")
             self.assertFalse(m.app_trash_purge([tid])["ok"])
@@ -130,7 +130,7 @@ class TestTrashListAndPurge(unittest.TestCase):
         with Sandbox() as sb:
             tids = []
             for i in range(3):
-                p = sb.mkfile("f%d.pdf" % i, b"x")
+                p = sb.mkfile("f%d.pdf" % i, b"x", base=sb.dest)
                 tids.append(m.app_trash_add([p])["id"])
             tok = m.issue_danger_confirm("trash_purge", tids)
             res = m.app_trash_purge(tids, tok)

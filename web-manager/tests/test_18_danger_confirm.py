@@ -43,7 +43,7 @@ class TestDangerConfirmCore(unittest.TestCase):
 
     def test_trash_purge_requires_token_even_direct_call(self):
         with Sandbox() as sb:
-            p = sb.mkfile("secret.pdf", b"DATA")
+            p = sb.mkfile("secret.pdf", b"DATA", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
             res = m.app_trash_purge([tid])
             self.assertFalse(res["ok"])
@@ -82,7 +82,7 @@ class TestDangerConfirmHTTP(unittest.TestCase):
     def test_issue_and_consume_for_trash_purge(self):
         with Sandbox() as sb:
             sb.start_server()
-            p = sb.mkfile("a.txt", b"DATA")
+            p = sb.mkfile("a.txt", b"DATA", base=sb.dest)
             tid = sb.api("/api/trash/app", {"paths": [p]})[1]["id"]
             st, d = sb.api("/api/trash/purge", {"ids": [tid]})
             self.assertEqual(st, 200)
@@ -96,7 +96,7 @@ class TestDangerConfirmHTTP(unittest.TestCase):
             self.assertTrue(d["ok"])
             self.assertEqual(d["n"], 1)
             # 同一令牌不能再次使用
-            p2 = sb.mkfile("b.txt", b"DATA2")
+            p2 = sb.mkfile("b.txt", b"DATA2", base=sb.dest)
             tid2 = sb.api("/api/trash/app", {"paths": [p2]})[1]["id"]
             st, d = sb.api("/api/trash/purge", {"ids": [tid2], "confirm_token": tok})
             self.assertFalse(d["ok"])

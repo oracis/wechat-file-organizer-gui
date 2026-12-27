@@ -264,10 +264,7 @@ class TestInvoiceAPI(unittest.TestCase):
             self.assertEqual(res["found"], 2)
 
     def test_scan_button_restores_on_request_failure(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "wechat_manager.py")
-        with open(path, encoding="utf-8") as f:
-            src = f.read()
+        src = m.HTML  # 前端模板已拆分至 web_ui.py，由 m.HTML 暴露
         self.assertIn("post('/api/invoice/scan',{},function(d){", src)
         self.assertIn("},done);", src)
         self.assertIn("v2.inv_scanned_trunc", src)
