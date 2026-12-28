@@ -110,8 +110,81 @@ def guard_destination(path, allowed_roots, denied_roots=()):
     return True, ""
 
 
+# 仅接受明确为本地固定存储的卷类型；其余（远程/可移动/未知/无法分类）一律拒绝。
+_WIN_DRIVE_FIXED = 3
+# 常见网络/虚拟文件系统魔数（Linux/BSD statvfs.f_type）；命中即拒绝。
+_NET_FS_TYPES = frozenset((
+    0x6969,       # NFS
+    0x517B,       # SMB
+    0xFF534D42,   # CIFS
+    0xFE7374BE,   # SMB2
+    0x61756673,   # AFP
+    0x65735546,   # FUSE
+))
+# 明确可判定为本地文件系统的类型白名单（/proc/mounts fstype）。
+_LOCAL_FSTYPES = frozenset((
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs",
+    "ntfs", "ntfs3", "exfat", "fat", "vfat", "msdos",
+    "apfs", "hfs", "hfsplus", "tmpfs", "overlay",
+))
+
+
+def _nearest_existing(path):
+    """返回 path 自身或最近的已存在祖先，用于新目标路径的卷判定。"""
+    cur = os.path.abspath(path)
+    while True:
+        if os.path.exists(cur):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
+def _posix_local_volume(path):
+    """POSIX 侧正向证明本地卷：判不准一律返回 False（即按网络路径拒绝）。"""
+    try:
+        target = _nearest_existing(path)
+        if not target:
+            return False
+        st = os.statvfs(target)
+        flags = getattr(st, "f_flags", 0)
+        # macOS/BSD：ST_LOCAL 必须置位，ST_RDONLY 不可置位
+        if hasattr(os, "statvfs") and hasattr(st, "f_flags"):
+            if hasattr(os, "ST_LOCAL") and not (flags & os.ST_LOCAL):
+                return False
+            if hasattr(os, "ST_RDONLY") and (flags & os.ST_RDONLY):
+                return False
+        if getattr(st, "f_type", 0) in _NET_FS_TYPES:
+            return False
+        # Linux：按最长挂载点匹配 fstype，仅白名单本地类型放行
+        mounts = ""
+        for m in ("/proc/mounts", "/etc/mtab"):
+            try:
+                with open(m, encoding="utf-8", errors="replace") as f:
+                    mounts = f.read()
+                break
+            except OSError:
+                continue
+        if mounts:
+            best_len, fstype = -1, ""
+            nc = os.path.normcase(os.path.realpath(target))
+            for line in mounts.splitlines():
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp = os.path.normcase(parts[1])
+                if (nc == mp or nc.startswith(mp.rstrip("/") + "/")) and len(mp) > best_len:
+                    best_len, fstype = len(mp), parts[2].lower()
+            return fstype in _LOCAL_FSTYPES
+        # 无挂载表时，仅 macOS 的 ST_LOCAL 可作为正向证据
+        return bool(flags & getattr(os, "ST_LOCAL", 0))
+    except (OSError, ValueError):
+        return False
+
+
 def is_network_path(path):
-    """识别 UNC / 网络挂载路径（fail-closed：判不准时按网络路径处理）。"""
+    """识别 UNC / 网络挂载 / 未知或不可分类存储（fail-closed：判不准即拒绝）。"""
     p = str(path or "")
     if not p or "\x00" in p:
         return True
@@ -121,11 +194,11 @@ def is_network_path(path):
         import ctypes
         try:
             drive = os.path.splitdrive(os.path.abspath(p))[0] + "\\"
-            if ctypes.windll.kernel32.GetDriveTypeW(drive) == 4:  # DRIVE_REMOTE
-                return True
+            dtype = ctypes.WinDLL("kernel32").GetDriveTypeW(drive)
+            return dtype != _WIN_DRIVE_FIXED  # 仅 DRIVE_FIXED 视为本地
         except Exception:
             return True
-    return False
+    return not _posix_local_volume(p)
 
 
 def guard_delete_target(path, allowed_roots, denied_roots=()):

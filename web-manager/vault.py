@@ -110,10 +110,25 @@ def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
-class Vault:
-    """保险箱会话：持有一个 root 目录与内存中的解密密钥。"""
+def _same_or_within(path, root):
+    """realpath 判定 path 是否等于或严格位于 root 内（兼容 Windows 大小写）。"""
+    try:
+        c = os.path.normcase(os.path.realpath(os.path.abspath(path)))
+        r = os.path.normcase(os.path.realpath(os.path.abspath(root)))
+        return c == r or os.path.commonpath([c, r]) == r
+    except (OSError, ValueError):
+        return False
 
-    def __init__(self, root, confirm_verifier=None):
+
+def _within_roots(path, roots):
+    return any(_same_or_within(path, r) for r in roots or ())
+
+
+class Vault:
+    """保险箱会话：持有一个 root 目录、显式授权策略与内存中的解密密钥。"""
+
+    def __init__(self, root, confirm_verifier=None, authorized_roots=None,
+                 export_roots=None, denied_roots=()):
         self.root = os.path.abspath(root)
         self._key = None                   # (enc_key, mac_key)，lock() 清除
         self._manifest = None              # 解锁后的明文清单 dict
@@ -122,6 +137,41 @@ class Vault:
         self._lock = threading.RLock()
         # 实现级二次确认校验器：缺省为 None，即拒绝一切永久删除（不依赖浏览器 confirm）
         self.confirm_verifier = confirm_verifier
+        # 实现级授权策略：宿主须显式传入输入根、导出根与禁止根；
+        # 缺省以 root 的父目录作为工作区根，兼容独立调用与单测。
+        self.authorized_roots = list(authorized_roots) if authorized_roots is not None \
+            else [os.path.dirname(self.root)]
+        self.export_roots = list(export_roots) if export_roots is not None \
+            else list(self.authorized_roots)
+        self.denied_roots = list(denied_roots or ())
+
+    def _guard_source(self, path):
+        """待加密源必须 realpath 落在 authorized_roots 内且不在 denied_roots 内。"""
+        try:
+            c = os.path.realpath(os.path.abspath(path))
+            if not c or not os.path.isfile(c):
+                return False, "not_a_file"
+            if _within_roots(c, self.denied_roots):
+                return False, "source_file_protected"
+            if not _within_roots(c, self.authorized_roots):
+                return False, "outside_authorized_root"
+            return True, ""
+        except (OSError, ValueError):
+            return False, "invalid_path"
+
+    def _guard_dest(self, path):
+        """明文导出/临时工作目录必须 realpath 落在 export_roots 内且不在 denied_roots 内。"""
+        try:
+            c = os.path.realpath(os.path.abspath(path))
+            if not c or not os.path.isdir(c):
+                return False, "invalid_dest"
+            if _within_roots(c, self.denied_roots):
+                return False, "source_file_protected"
+            if not _within_roots(c, self.export_roots):
+                return False, "outside_authorized_root"
+            return True, ""
+        except (OSError, ValueError):
+            return False, "invalid_dest"
 
     # ---------- 路径 ----------
     @property
@@ -280,10 +330,14 @@ class Vault:
         with self._lock:
             seen = set()
             for p in paths:
-                if not isinstance(p, str) or not os.path.isfile(p):
+                if not isinstance(p, str):
                     failed.append({"path": str(p), "error": "文件不存在"})
                     continue
-                ap = os.path.abspath(p)
+                ok_src, reason_src = self._guard_source(p)
+                if not ok_src:
+                    failed.append({"path": p, "error": reason_src})
+                    continue
+                ap = os.path.realpath(os.path.abspath(p))
                 if ap in seen:
                     continue
                 seen.add(ap)
@@ -341,8 +395,12 @@ class Vault:
             return {"ok": False, "error": "文件不存在"}
         out = sub = wd = None
         try:
-            wd = workdir or tempfile.mkdtemp(prefix="wfm_vault_")
+            wd = workdir or tempfile.mkdtemp(
+                prefix="wfm_vault_", dir=os.path.dirname(self.root))
             _harden_dir(wd)
+            ok_wd, reason_wd = self._guard_dest(wd)
+            if not ok_wd:
+                return {"ok": False, "error": reason_wd}
             # 即使调用方指定了 workdir，也只在其中新建独占子目录写明文；
             # 永不覆盖 workdir 中已存在的同名文件。
             sub = tempfile.mkdtemp(prefix="wfm_vault_item_", dir=wd)
@@ -375,6 +433,10 @@ class Vault:
         dest_dir = os.path.abspath(dest_dir or "")
         if not dest_dir or not os.path.isdir(dest_dir):
             return {"ok": False, "error": "目标目录无效"}
+        ok_dest, reason_dest = self._guard_dest(dest_dir)
+        if not ok_dest:
+            return {"ok": False, "error": reason_dest}
+        dest_dir = os.path.realpath(dest_dir)
         try:
             safe = self._safe_name(entry.get("name") or fid)
             base, ext = os.path.splitext(safe)

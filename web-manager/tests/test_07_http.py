@@ -242,8 +242,8 @@ class TestExportAndApply(HttpCase):
         self.assertEqual(data["skipped"], 1)
         self.assertEqual(data["copied"], 0)
 
-        # 同名不同内容 → 加序号，不覆盖
-        c = self.sb.mkfile("src2/a.pdf", b"DIFFERENT")
+        # 同名不同内容（同属授权微信接收目录的子目录）→ 加序号，不覆盖
+        c = self.sb.mkfile("src/sub/a.pdf", b"DIFFERENT")
         st, data = self.sb.api("/api/apply", {"paths": [c]})
         self.assertEqual(data["copied"], 1)
         self.assertTrue(os.path.isfile(os.path.join(self.sb.dest, "文档", "a (1).pdf")))

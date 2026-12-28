@@ -165,7 +165,11 @@ def _vault():
     """返回与当前 VAULT_DIR 绑定的 Vault 会话（解锁密钥仅存内存）。"""
     if _VAULT_SESSION["obj"] is None or _VAULT_SESSION["root"] != VAULT_DIR:
         _VAULT_SESSION["root"] = VAULT_DIR
-        _VAULT_SESSION["obj"] = vault.Vault(VAULT_DIR, confirm_verifier=verify_danger_confirm)
+        _VAULT_SESSION["obj"] = vault.Vault(
+            VAULT_DIR, confirm_verifier=verify_danger_confirm,
+            authorized_roots=_input_roots(),
+            export_roots=_output_roots() + [os.path.dirname(VAULT_DIR)],
+            denied_roots=_source_roots_guard())
     return _VAULT_SESSION["obj"]
 
 # 扫描任务：后台线程写，UI 轮询读。所有字段访问持 SCAN_LOCK。
@@ -1638,9 +1642,12 @@ def invoice_pack(paths=None, month="", title="", password="",
 
 # ---------------- v2.12.2 统一路径授权（实现级边界） ----------------
 def _app_roots():
-    """应用自有数据根目录（不含微信源目录，随沙箱重定向动态生效）。"""
-    roots = [TRASH_DIR, BACKUP_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR,
-             os.path.dirname(CONFIG_PATH), dest_dir()]
+    """应用自有数据根目录（不含微信源目录与用户家目录，随沙箱重定向动态生效）。
+
+    配置文件 CONFIG_PATH、备份索引等单文件由模块按精确路径单独读写，
+    绝不把 os.path.dirname(CONFIG_PATH)（即用户家目录）纳入目录授权根。
+    """
+    roots = [TRASH_DIR, BACKUP_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]
     out = []
     for p in roots:
         c = pathguard.canonical(p)
@@ -3078,12 +3085,13 @@ load_rules()
 
 
 def is_safe_preview(path):
-    """仅允许预览归档目录或已配置源目录内的文件，防目录穿越。"""
+    """仅允许预览归档目录或已配置源目录内的文件：realpath 边界，拒绝符号链接逃逸。"""
     if not isinstance(path, str) or not os.path.isfile(path):
         return False
-    ap = os.path.abspath(path)
-    bases = [os.path.abspath(dest_dir())] + [os.path.abspath(r) for r in all_source_roots()]
-    return any(ap.lower().startswith(b.lower() + os.sep) for b in bases)
+    # 预览根严格收窄为归档目录 + 已配置源目录，不复用家目录级输入授权
+    bases = [dest_dir()] + list(all_source_roots())
+    ok, _reason = pathguard.guard_file(path, bases, ())
+    return ok
 
 
 def _in_archive(path):
@@ -4348,31 +4356,76 @@ class Handler(BaseHTTPRequestHandler):
                 include_csv=bool(data.get("include_csv", True)),
                 mark_submitted=bool(data.get("mark_submitted", False))))
         if path == "/api/apply":
-            paths = [p for p in data.get("paths", []) if isinstance(p, str) and os.path.exists(p)]
-            root = dest_dir()
+            # v2.12.4：源与目标均强制 realpath 授权，拒绝任意外部文件与符号链接逃逸
+            raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)]
+            root = pathguard.canonical(dest_dir())
+            in_roots = _input_roots()
+            out_roots = _output_roots()
+            src_guard = _source_roots_guard()
+            paths, errors = [], []
+            for p in raw_paths:
+                ok, reason = _guard_input(p)
+                if ok:
+                    paths.append(p)
+                else:
+                    errors.append("%s: %s" % (os.path.basename(p) or p, reason))
             copied = skipped = 0
-            errors = []
+            applied = []
             for p in paths:
                 cat = CAT_ZH[category_of(p)]
                 outdir = os.path.join(root, cat)
                 try:
+                    ok_dir, reason_dir = pathguard.guard_output_dir(
+                        outdir, out_roots, src_guard)
+                    if not ok_dir:
+                        errors.append(f"{os.path.basename(p)}: {reason_dir}")
+                        continue
                     os.makedirs(outdir, exist_ok=True)
-                    target = os.path.join(outdir, os.path.basename(p))
+                    od = pathguard.canonical(outdir)
+                    if not any(pathguard.is_same_or_within(od, r) for r in out_roots):
+                        errors.append(f"{os.path.basename(p)}: outside_authorized_root")
+                        continue
+                    target = os.path.join(od, os.path.basename(p))
                     if os.path.exists(target) and sha256(target) == sha256(p):
                         skipped += 1
                         continue
                     if os.path.exists(target):
                         base, ext = os.path.splitext(os.path.basename(p))
                         i = 1
-                        while os.path.exists(os.path.join(outdir, f"{base} ({i}){ext}")):
+                        while True:
+                            cand = os.path.join(od, f"{base} ({i}){ext}")
+                            ok_cand, _ = pathguard.guard_destination(cand, out_roots, src_guard)
+                            if not ok_cand:
+                                raise RuntimeError("outside_authorized_root")
+                            if not os.path.exists(cand):
+                                target = cand
+                                break
                             i += 1
-                        target = os.path.join(outdir, f"{base} ({i}){ext}")
+                    ok_tgt, reason_tgt = pathguard.guard_destination(
+                        target, out_roots, src_guard)
+                    if not ok_tgt:
+                        errors.append(f"{os.path.basename(p)}: {reason_tgt}")
+                        continue
+                    ok_src2, reason_src2 = _guard_input(p)
+                    if not ok_src2:
+                        errors.append(f"{os.path.basename(p)}: {reason_src2}")
+                        continue
                     shutil.copy2(p, target)
+                    ok_final, reason_final = pathguard.guard_file(
+                        target, out_roots, src_guard)
+                    if not ok_final:
+                        try:
+                            os.remove(target)
+                        except OSError:
+                            pass
+                        errors.append(f"{os.path.basename(p)}: {reason_final}")
+                        continue
                     record_archive(p, target, rule="manual_apply", rule_name="手动归类")
+                    applied.append(p)
                     copied += 1
                 except Exception as e:
                     errors.append(f"{os.path.basename(p)}: {e}")
-            write_report("apply", [{"path": p} for p in paths[:copied]], errors,
+            write_report("apply", [{"path": p} for p in applied], errors,
                          {"skipped": skipped})
             track_event("apply", n=copied, skipped=skipped)
             return self.send_json({"ok": not errors, "copied": copied,
@@ -4380,7 +4433,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not found"})
 
 
+def _service_already_running():
+    """进程内 socket 探测回环服务是否已监听，替代启动器中的外部诊断命令。"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.4)
+    try:
+        return s.connect_ex((HOST, PORT)) == 0
+    finally:
+        s.close()
+
+
 def main():
+    if _service_already_running():
+        print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
+        webbrowser.open(f"http://{HOST}:{PORT}/")
+        return
     save_access_token()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     url = f"http://{HOST}:{PORT}/?token={ACCESS_TOKEN}"

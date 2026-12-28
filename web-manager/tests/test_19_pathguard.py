@@ -118,7 +118,7 @@ class TestNoOverwrite(unittest.TestCase):
             p = sb.mkfile("机密.txt", b"SECRET", base=sb.dest)
             self.assertTrue(v.add([p])["ok"])
             fid = v.list()["items"][0]["id"]
-            wd = os.path.join(sb.tmp, "preexisting")
+            wd = os.path.join(sb.state, "preexisting")
             os.makedirs(wd, exist_ok=True)
             keeper = os.path.join(wd, "机密.txt")
             with open(keeper, "wb") as f:
