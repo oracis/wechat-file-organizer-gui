@@ -30,7 +30,7 @@ import wechat_manager as m  # noqa: E402
 
 PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
-    "BACKUP_TASKS_INDEX", "SHARE_DIRS_INDEX",
+    "BACKUP_TASKS_INDEX", "SHARE_FILES_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
     "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
     "ARCHIVE_LOG_PATH", "ALIASES_PATH",
@@ -72,7 +72,7 @@ class Sandbox:
             "BACKUP_DIR": os.path.join(self.state, "backups"),
             "BACKUP_INDEX": os.path.join(self.state, "backup_dirs.json"),
             "BACKUP_TASKS_INDEX": os.path.join(self.state, "backup_tasks.json"),
-            "SHARE_DIRS_INDEX": os.path.join(self.state, "share_dirs.json"),
+            "SHARE_FILES_INDEX": os.path.join(self.state, "share_files.json"),
             "RULES_PATH": os.path.join(self.state, "rules.json"),
             "TAGS_PATH": os.path.join(self.state, "tags.json"),
             "EVENTS_PATH": os.path.join(self.state, "events.jsonl"),

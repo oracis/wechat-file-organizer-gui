@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""实现级路径边界守卫（纯标准库、纯计算，不读写磁盘）。
+"""实现级路径边界守卫（纯标准库；只读元数据，不修改任何文件）。
+
+除路径规范化与前后缀比较外，本地卷判定会只读查询文件系统元数据
+（statvfs / GetDiskFreeSpaceExW）与系统挂载表（/proc/mounts 或 /etc/mtab），
+用于区分本地固定卷与网络/可移动卷；本模块从不写入或修改磁盘文件。
 
 设计目标：把「只允许操作应用自有副本、绝不触碰微信源文件」从调用方约定
 下沉到文件操作本身。所有解析均使用 realpath，能穿透 symlink / junction，
@@ -82,7 +86,9 @@ def guard_file(path, allowed_roots, denied_roots=()):
     for d in denied_roots or ():
         if is_same_or_within(c, d):
             return False, "source_file_protected"
-    if not any(is_within(c, a) for a in allowed_roots or ()):
+    # allowed_roots 通常为目录根，也可为精确文件根（如本应用生成的 ZIP）；
+    # c 已确认是普通文件，因此 is_same_or_within 对目录根与 is_within 等价。
+    if not any(is_same_or_within(c, a) for a in allowed_roots or ()):
         return False, "outside_authorized_root"
     return True, ""
 

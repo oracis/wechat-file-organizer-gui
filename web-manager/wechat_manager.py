@@ -58,7 +58,8 @@ REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "re
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backups")
 BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_dirs.json")
 BACKUP_TASKS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_tasks.json")
-SHARE_DIRS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "share_dirs.json")
+# 只登记本应用实际生成的精确 ZIP 文件路径，绝不授权其所在目录
+SHARE_FILES_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "share_files.json")
 BACKUP_INDEX_LOCK = threading.Lock()
 # v2.8 打包分享：生成的 ZIP 默认落此目录，便于发送；不动源文件
 SHARE_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "shares")
@@ -1645,7 +1646,7 @@ def invoice_pack(paths=None, month="", title="", password="",
     res["month"] = month
     res["csv"] = bool(include_csv)
     if res.get("ok"):
-        _remember_share_dir(res.get("path") or out_path)
+        _remember_share_file(res.get("path") or out_path)
         _share_history_add({
             "path": res.get("path") or out_path,
             "name": os.path.basename(res.get("path") or out_path),
@@ -1742,21 +1743,25 @@ def _registered_backup_roots():
     return out
 
 
-def _registered_share_roots():
-    """仅授权本应用实际写出过分享包的精确目录（不自动发现任意历史路径）。"""
+def _registered_share_files():
+    """仅授权本应用实际写出的精确 ZIP 文件（不授权其所在目录或邻近文件）。
+
+    历史 share_dirs.json 中保存的宽泛目录路径不再读取，迁移到精确文件登记。
+    """
     out = []
     try:
-        if os.path.isfile(SHARE_DIRS_INDEX):
-            with open(SHARE_DIRS_INDEX, encoding="utf-8") as f:
+        if os.path.isfile(SHARE_FILES_INDEX):
+            with open(SHARE_FILES_INDEX, encoding="utf-8") as f:
                 d = json.load(f)
             if isinstance(d, list):
+                src_roots = _source_roots_guard()
                 for x in d:
-                    if not isinstance(x, str) or not x:
+                    if not isinstance(x, str) or not x.lower().endswith(".zip"):
                         continue
                     c = pathguard.canonical(x)
-                    if (c and os.path.isdir(c) and not pathguard.is_network_path(c)
+                    if (c and os.path.isfile(c) and not pathguard.is_network_path(c)
                             and not any(pathguard.is_same_or_within(c, s)
-                                        for s in _source_roots_guard())
+                                        for s in src_roots)
                             and c not in out):
                         out.append(c)
     except Exception:
@@ -1764,23 +1769,28 @@ def _registered_share_roots():
     return out
 
 
-def _remember_share_dir(zip_path):
-    """登记本应用写出分享包所在的精确目录，供后续列表/读取。"""
+def _remember_share_file(zip_path):
+    """登记本应用生成的精确 ZIP 文件路径，供后续列表/读取（不扩大目录权限）。"""
     try:
-        d = pathguard.canonical(os.path.dirname(os.path.abspath(zip_path)))
-        if not d or pathguard.is_network_path(d) or not os.path.isdir(d):
+        c = pathguard.canonical(zip_path)
+        if not c or not c.lower().endswith(".zip") or not os.path.isfile(c):
             return False
+        if pathguard.is_network_path(c):
+            return False
+        d = os.path.dirname(c)
         if not (pathguard.is_same_or_within(d, SHARE_DIR)
                 or pathguard.is_same_or_within(d, dest_dir())
                 or _policy_dest_ok(d)):
             return False
+        if any(pathguard.is_same_or_within(c, s) for s in _source_roots_guard()):
+            return False
         with BACKUP_INDEX_LOCK:
-            dirs = _registered_share_roots()
-            if d not in dirs:
-                dirs.append(d)
-                os.makedirs(os.path.dirname(SHARE_DIRS_INDEX), exist_ok=True)
-                with open(SHARE_DIRS_INDEX, "w", encoding="utf-8") as f:
-                    json.dump(dirs, f, ensure_ascii=False)
+            files = _registered_share_files()
+            if c not in files:
+                files.append(c)
+                os.makedirs(os.path.dirname(SHARE_FILES_INDEX), exist_ok=True)
+                with open(SHARE_FILES_INDEX, "w", encoding="utf-8") as f:
+                    json.dump(files, f, ensure_ascii=False)
         return True
     except Exception:
         return False
@@ -1810,7 +1820,7 @@ def _input_roots():
     """允许读取/复制的权威根：微信接收子目录 + 归档目录 + 应用自有目录 + 已登记备份任务。"""
     out = []
     for p in (_app_roots() + _registered_backup_roots()
-              + _registered_share_roots() + _authorized_source_roots()):
+              + _registered_share_files() + _authorized_source_roots()):
         if p not in out:
             out.append(p)
     return out
@@ -2885,7 +2895,7 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
     res = share.build_zip(valid, out_path, names=names, rels=rels, password=password)
     res.setdefault("dest", dest)
     if res.get("ok"):
-        _remember_share_dir(res.get("path") or out_path)
+        _remember_share_file(res.get("path") or out_path)
         _share_history_add({
             "path": res.get("path") or out_path,
             "name": os.path.basename(res.get("path") or out_path),
@@ -2957,13 +2967,14 @@ def backup_restore(bid):
     """恢复到原路径：文件已存在则不覆盖，另存为 (1)。复制而非移动，备份保留。
 
     清单 rel 必须经 realpath containment 校验不得逃逸任务目录；orig 必须落在
-    微信源目录或归档目录之内，防止篡改清单向任意系统路径写文件。
+    精确微信接收子目录或归档目录之内，且写入前后均做目标级 realpath 守卫，
+    防止篡改清单向微信内部目录或任意系统路径写文件。
     """
     meta, task_dir = _backup_meta(bid)
     if not meta:
         return {"ok": False, "error": "backup not found"}
     restore_roots = []
-    for r in list(all_source_roots()) + [dest_dir()]:
+    for r in _authorized_source_roots() + [dest_dir()]:
         c = pathguard.canonical(r)
         if c and c not in restore_roots:
             restore_roots.append(c)
@@ -2974,8 +2985,8 @@ def backup_restore(bid):
         if not ok_rel or not src or not os.path.isfile(src) or not orig:
             continue
         oc = pathguard.canonical(orig)
-        if not oc or not any(os.path.normcase(oc) == os.path.normcase(r)
-                             or pathguard.is_within(oc, r) for r in restore_roots):
+        if not oc or not any(pathguard.is_same_or_within(oc, r)
+                             for r in restore_roots):
             failed.append({"path": orig, "error": "outside_restore_root"})
             continue
         try:
@@ -2986,8 +2997,22 @@ def backup_restore(bid):
                 while os.path.exists(f"{base} ({i}){ext}"):
                     i += 1
                 target = f"{base} ({i}){ext}"
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copy2(src, target)
+            ok_dst, reason = pathguard.guard_destination(target, restore_roots, ())
+            if not ok_dst:
+                failed.append({"path": orig, "error": reason})
+                continue
+            parent = os.path.dirname(target)
+            ok_dir, reason = pathguard.guard_output_dir(parent, restore_roots, ())
+            if not ok_dir:
+                failed.append({"path": orig, "error": reason})
+                continue
+            os.makedirs(parent, exist_ok=True)
+            # 建目录后复核真实路径，挡住新建中间目录或符号链接逃逸
+            if (not pathguard.guard_output_dir(parent, restore_roots, ())[0]
+                    or not pathguard.guard_destination(target, restore_roots, ())[0]):
+                failed.append({"path": orig, "error": "outside_restore_root"})
+                continue
+            _exclusive_copy(src, target)
             restored.append({"orig": orig, "restored_to": target,
                              "name": os.path.basename(target), "size": x.get("size", 0)})
         except Exception as e:
@@ -3333,11 +3358,11 @@ load_rules()
 
 
 def is_safe_preview(path):
-    """仅允许预览归档目录或已配置源目录内的文件：realpath 边界，拒绝符号链接逃逸。"""
+    """仅允许预览归档目录或真实微信接收子目录内的文件：realpath 边界，拒绝符号链接逃逸。"""
     if not isinstance(path, str) or not os.path.isfile(path):
         return False
-    # 预览根严格收窄为归档目录 + 已配置源目录，不复用家目录级输入授权
-    bases = [dest_dir()] + list(all_source_roots())
+    # 预览根严格收窄为归档目录 + 真实接收文件子目录，不含微信容器父目录
+    bases = [dest_dir()] + _authorized_source_roots()
     ok, _reason = pathguard.guard_file(path, bases, ())
     return ok
 
@@ -3537,8 +3562,7 @@ def _within_authorized_open(path):
         return False
     if c in [pathguard.canonical(x) for x in _vault().opened_paths()]:
         return True
-    return any(os.path.normcase(c) == os.path.normcase(r)
-               or pathguard.is_within(c, r) for r in _input_roots())
+    return any(pathguard.is_same_or_within(c, r) for r in _input_roots())
 
 
 def open_folder(path):
