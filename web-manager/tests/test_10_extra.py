@@ -137,16 +137,17 @@ class TestErrorPaths(unittest.TestCase):
         with Sandbox() as sb:
             sb.mkwechat("acc1", "2026-11", "张三-合同.pdf", b"A")
             m.rule_save({"name": "x", "subdir": "x"})
-            real = shutil.copy2
+            # v2.12.5：规则归档改用 O_EXCL 独占复制，模拟该复制接口失败
+            real = m._exclusive_copy
 
             def broken(*a, **k):
                 raise OSError("mock copy failure")
 
             try:
-                m.shutil.copy2 = broken
+                m._exclusive_copy = broken
                 res = m.rules_apply()
             finally:
-                m.shutil.copy2 = real
+                m._exclusive_copy = real
             self.assertFalse(res["ok"])
             self.assertEqual(res["n"], 0)
             self.assertEqual(len(res["failed"]), 1)

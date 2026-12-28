@@ -173,6 +173,20 @@ class Vault:
         except (OSError, ValueError):
             return False, "invalid_dest"
 
+    def _guard_prospective_dest(self, path):
+        """在创建或改权限之前按真实路径校验拟用目录（支持尚不存在的子目录）。"""
+        try:
+            c = os.path.realpath(os.path.abspath(path))
+            if not c:
+                return False, "invalid_dest"
+            if _within_roots(c, self.denied_roots):
+                return False, "source_file_protected"
+            if not _within_roots(c, self.export_roots):
+                return False, "outside_authorized_root"
+            return True, ""
+        except (OSError, ValueError):
+            return False, "invalid_dest"
+
     # ---------- 路径 ----------
     @property
     def meta_path(self):
@@ -394,29 +408,49 @@ class Vault:
         if not entry:
             return {"ok": False, "error": "文件不存在"}
         out = sub = wd = None
+        created_wd = False
         try:
-            wd = workdir or tempfile.mkdtemp(
-                prefix="wfm_vault_", dir=os.path.dirname(self.root))
-            _harden_dir(wd)
+            # 先按真实路径授权拟用工作区，任何 mkdir/chmod 都发生在校验通过之后；
+            # 对调用方指定的 workdir 绝不修改其自身权限，只在其内部新建私有子目录。
+            base = os.path.abspath(workdir or os.path.dirname(self.root))
+            ok_base, reason_base = self._guard_prospective_dest(base)
+            if not ok_base:
+                return {"ok": False, "error": reason_base}
+            base = os.path.realpath(base)
+            if workdir and os.path.isdir(base):
+                # 已存在的调用方目录：不改动其权限，只在其中新建私有子目录
+                wd = base
+            else:
+                wd = base if workdir else tempfile.mkdtemp(prefix="wfm_vault_", dir=base)
+                created_wd = True
+                _harden_dir(wd)
             ok_wd, reason_wd = self._guard_dest(wd)
             if not ok_wd:
+                if created_wd and os.path.isdir(wd) and not os.listdir(wd):
+                    try:
+                        os.rmdir(wd)
+                    except OSError:
+                        pass
                 return {"ok": False, "error": reason_wd}
             # 即使调用方指定了 workdir，也只在其中新建独占子目录写明文；
             # 永不覆盖 workdir 中已存在的同名文件。
             sub = tempfile.mkdtemp(prefix="wfm_vault_item_", dir=wd)
+            ok_sub, reason_sub = self._guard_dest(sub)
+            if not ok_sub:
+                return {"ok": False, "error": reason_sub}
             _harden_dir(sub)
             safe = self._safe_name(entry.get("name") or fid)
             out = os.path.join(sub, safe)
             self._decrypt_file(self._blob_path(fid), out)
             with self._lock:
                 if not any(x[1] == out for x in self._opened):
-                    self._opened.append((fid, out, sub, wd))
+                    self._opened.append((fid, out, sub, wd if created_wd else None))
             return {"ok": True, "path": out, "sha256": entry.get("sha256", "")}
         except Exception as e:
             try:
                 if out and os.path.isfile(out):
                     os.remove(out)
-                for d in (sub, wd):
+                for d in (sub, wd if created_wd else None):
                     if d and os.path.isdir(d) and not os.listdir(d):
                         os.rmdir(d)
             except Exception:

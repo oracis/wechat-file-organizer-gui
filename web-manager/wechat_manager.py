@@ -669,6 +669,8 @@ def source_files(roots):
                         st = os.stat(full)
                     except Exception:
                         continue
+                    if not _guard_input(full)[0]:
+                        continue
                     # 月份：路径中的 YYYY-MM
                     month = ""
                     for part in rel.split("/"):
@@ -695,6 +697,8 @@ def dest_files():
             try:
                 st = os.stat(full)
             except Exception:
+                continue
+            if not _guard_input(full)[0]:
                 continue
             rel = os.path.relpath(full, root).replace("\\", "/")
             parts = rel.split("/")
@@ -1657,12 +1661,25 @@ def _app_roots():
 
 
 def _registered_backup_roots():
-    """已显式登记的自定义备份根目录。"""
+    """已登记的窄范围备份任务根：只授权 bk-* 任务目录本身，不含其宽泛父目录。"""
     out = []
-    for p in _load_backup_dirs():
-        c = pathguard.canonical(p)
-        if c and c not in out:
-            out.append(c)
+    for parent in _load_backup_dirs():
+        if not os.path.isdir(parent):
+            continue
+        task = _narrow_backup_task_dir(parent)
+        if task:
+            if task not in out:
+                out.append(task)
+            continue
+        try:
+            for name in sorted(os.listdir(parent)):
+                if not name.startswith("bk-"):
+                    continue
+                task = _narrow_backup_task_dir(os.path.join(parent, name))
+                if task and task not in out:
+                    out.append(task)
+        except OSError:
+            pass
     return out
 
 
@@ -1710,11 +1727,16 @@ def _guard_delete(path):
 
 
 def _policy_dest_ok(dest):
-    """自定义输出目录的显式策略：非网络、非源目录、非盘符/系统根目录。"""
+    """自定义输出目录的显式策略：窄范围、非网络、非家目录、非源目录及其祖先、非系统根。"""
     c = pathguard.canonical(dest)
     if not c or pathguard.is_network_path(dest):
         return False
-    if any(pathguard.is_same_or_within(c, s) for s in _source_roots_guard()):
+    home = pathguard.canonical(os.path.expanduser("~"))
+    if home and os.path.normcase(c) == os.path.normcase(home):
+        return False
+    # 既不落在受保护源目录之内，也不能是其祖先（如整个 Documents 目录）
+    if any(pathguard.is_same_or_within(c, s) or pathguard.is_same_or_within(s, c)
+           for s in _source_roots_guard()):
         return False
     drive = os.path.splitdrive(c)[0]
     if os.path.normcase(c) in (os.path.normcase(drive + os.sep),
@@ -1731,13 +1753,16 @@ def _policy_dest_ok(dest):
 
 
 def _guard_output_dir(dest, auto_register=False):
-    """校验写入目标目录在已授权根内；自定义目录须先通过显式策略并登记。"""
+    """校验一次性写入目标目录；输出位置权限与输入/打开/回收权限分离。
+
+    自定义目录仅通过显式策略放行本次写入，绝不把整个父目录登记为应用级
+    授权根（auto_register 保留参数以兼容旧调用，但不再扩张全局能力）。
+    """
     ok, reason = pathguard.guard_output_dir(dest, _output_roots(),
                                             _source_roots_guard())
     if ok:
         return True, ""
-    if auto_register and _policy_dest_ok(dest):
-        _remember_backup_dir(dest)
+    if _policy_dest_ok(dest):
         return True, ""
     return False, reason
 
@@ -2360,8 +2385,22 @@ def _backup_root():
     return BACKUP_DIR
 
 
+def _narrow_backup_task_dir(path):
+    """仅接受应用自建的窄范围备份任务目录（bk-*），拒绝宽泛父目录。"""
+    c = pathguard.canonical(path)
+    if not c or not os.path.basename(c).startswith("bk-"):
+        return ""
+    if pathguard.is_same_or_within(c, BACKUP_DIR):
+        return c
+    return c if _policy_dest_ok(c) else ""
+
+
 def _load_backup_dirs():
-    """读取所有用过的备份根目录（含默认目录），用于跨目录列出/恢复备份。"""
+    """读取备份列表用根目录（含默认目录），并复核历史过宽登记。
+
+    注意：此列表仅用于列出/定位备份任务，绝不直接作为文件授权根；
+    授权根由 _registered_backup_roots() 收窄到各个 bk-* 任务目录。
+    """
     dirs = [BACKUP_DIR]
     try:
         if os.path.isfile(BACKUP_INDEX):
@@ -2369,7 +2408,8 @@ def _load_backup_dirs():
                 d = json.load(f)
             if isinstance(d, list):
                 for x in d:
-                    if isinstance(x, str) and x and x not in dirs:
+                    if isinstance(x, str) and x and _policy_dest_ok(x) \
+                            and x not in dirs:
                         dirs.append(x)
     except Exception:
         pass
@@ -2377,7 +2417,7 @@ def _load_backup_dirs():
 
 
 def _remember_backup_dir(dest):
-    """把自定义备份根目录记入索引，便于之后列出与恢复。"""
+    """把自定义备份目录记入列表索引（不扩大文件读写/打开/回收权限）。"""
     dest = os.path.abspath(dest)
     try:
         os.makedirs(os.path.dirname(BACKUP_INDEX), exist_ok=True)
@@ -2420,18 +2460,27 @@ def backup_create(paths, dest="", template="", keep_rel=False):
         os.makedirs(dest, exist_ok=True)
     except Exception as e:
         return {"ok": False, "error": str(e)}
-    _remember_backup_dir(dest)
     tid = datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
     task_dir = os.path.join(dest, "bk-" + tid)
     try:
         os.makedirs(task_dir, exist_ok=True)
     except Exception as e:
         return {"ok": False, "error": str(e)}
+    # 只登记本次创建的独占任务目录：restore 可读，但不会扩大整个 dest 的权限
+    ok_task, reason_task = pathguard.guard_output_dir(
+        task_dir, [os.path.realpath(dest)], _source_roots_guard())
+    if not ok_task:
+        return {"ok": False, "error": reason_task}
+    _remember_backup_dir(dest)
     saved, failed = [], []
     seen = {}
+    meta_cache = ({os.path.abspath(x["path"]): x for x in
+                   dest_files() + source_files(all_source_roots())}
+                  if len(valid) > 20 else None)
     for p in valid:
         try:
-            meta = _find_file_meta(p)
+            meta = (meta_cache.get(os.path.abspath(p)) if meta_cache is not None
+                    else _find_file_meta(p))
             name = os.path.basename(p)
             sender = (meta or {}).get("sender") or sender_of(p, name)
             mtime = (meta or {}).get("mtime") or os.path.getmtime(p)
@@ -2736,8 +2785,8 @@ def _backup_meta(bid):
     for root in _load_backup_dirs():
         meta = os.path.join(root, "bk-" + tid, "manifest.json")
         if os.path.isfile(meta):
-            with open(meta, encoding="utf-8") as f:
-                return json.load(f), os.path.dirname(meta)
+                with open(meta, encoding="utf-8") as f:
+                    return json.load(f), os.path.dirname(meta)
     return None, None
 
 
@@ -2956,6 +3005,19 @@ def rule_preview(rid="", limit=200, rule=None):
             "rules": [{"id": r["id"], "name": r["name"]} for r in rules]}
 
 
+def _exclusive_copy(src, dst):
+    """O_EXCL 独占创建目标文件并复制，绝不覆盖既有文件（防 TOCTOU 替换）。"""
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fo, open(src, "rb") as fi:
+            shutil.copyfileobj(fi, fo)
+    finally:
+        try:
+            shutil.copystat(src, dst)
+        except OSError:
+            pass
+
+
 def rules_apply(ids=None, files=None, auto=False):
     """执行规则：命中源文件复制到归档子目录（去重、不删源），可选打标签。
     auto=True 只跑勾选了「扫描后自动执行」的规则；手动执行跑指定规则或全部启用规则。"""
@@ -2982,6 +3044,11 @@ def rules_apply(ids=None, files=None, auto=False):
         p = os.path.abspath(str(f.get("path") or ""))
         if not os.path.isfile(p):
             continue
+        # 实现级源守卫：哈希前先做 realpath 授权校验，拒绝符号链接逃逸
+        ok_src, src_reason = _guard_input(p)
+        if not ok_src:
+            failed.append({"path": p, "error": src_reason})
+            continue
         for r in rules:
             if not rule_match(f, r):
                 continue
@@ -2993,6 +3060,13 @@ def rules_apply(ids=None, files=None, auto=False):
                 sub = r["subdir"].replace("/", os.sep)
                 outdir = os.path.join(root, sub) if sub else root
                 os.makedirs(outdir, exist_ok=True)
+                # 创建后再校验真实路径，阻止既有符号链接/junction 把子目录重定向出归档根
+                ok_dir, dir_reason = pathguard.guard_output_dir(
+                    outdir, _output_roots(), _source_roots_guard())
+                if not ok_dir:
+                    failed.append({"path": p, "error": dir_reason})
+                    break
+                outdir = pathguard.canonical(outdir)
                 name = render_export_name(r.get("template") or "[原名]", f["name"],
                                           f["mtime"], f.get("sender") or "")
                 target = os.path.join(outdir, name)
@@ -3003,7 +3077,18 @@ def rules_apply(ids=None, files=None, auto=False):
                            or os.path.join(outdir, f"{base} ({i}){ext}").lower() in used):
                         i += 1
                     target = os.path.join(outdir, f"{base} ({i}){ext}")
-                shutil.copy2(p, target)
+                ok_dst, dst_reason = pathguard.guard_destination(
+                    target, _output_roots(), _source_roots_guard())
+                if not ok_dst:
+                    failed.append({"path": p, "error": dst_reason})
+                    break
+                _exclusive_copy(p, target)
+                # 复制完成后再校验真实目标，任何越界都记为失败而不放行记录
+                ok_after, after_reason = pathguard.guard_destination(
+                    target, _output_roots(), _source_roots_guard())
+                if not ok_after or not os.path.isfile(target):
+                    failed.append({"path": p, "error": after_reason or "copy_failed"})
+                    break
                 record_archive(p, target, rule=r["id"], rule_name=r["name"],
                                size=os.path.getsize(target))
                 used.add(os.path.abspath(target).lower())
@@ -3897,7 +3982,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"groups": groups})
         if path == "/api/clue":
             p = qs.get("path", [""])[0]
-            if not p or not os.path.exists(p):
+            if not p or not _guard_input(p)[0]:
                 return self.send_json({"ok": False, "error": "invalid path"})
             return self.send_json({"ok": True,
                                    "clue": sender_explain(p, os.path.basename(p))})
@@ -4129,7 +4214,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sender/set":
             p = data.get("path", "")
             val = str(data.get("sender", "")).strip()
-            if not isinstance(p, str) or not p or not os.path.exists(p):
+            if not isinstance(p, str) or not p or not _guard_input(p)[0]:
                 return self.send_json({"ok": False, "error": "invalid path"})
             ap = os.path.abspath(p)
             with SENDERS_LOCK:
@@ -4187,10 +4272,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_json({"ok": False, "error": str(e)})
             exported, failed = [], []
+            meta_by_path = {os.path.abspath(x["path"]): x for x in
+                            dest_files() + source_files(all_source_roots())}
             for p in paths:
                 try:
-                    f = next((x for x in dest_files() + source_files(all_source_roots())
-                              if os.path.abspath(x["path"]) == os.path.abspath(p)), None)
+                    f = meta_by_path.get(os.path.abspath(p))
                     name = os.path.basename(p)
                     mtime = os.path.getmtime(p)
                     sender = (f or {}).get("sender") or sender_of(p, name)

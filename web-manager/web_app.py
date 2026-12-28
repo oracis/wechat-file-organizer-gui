@@ -194,7 +194,6 @@ JS = (
     "il();toast(T('web.err_request'))})}\n"
     "function dangerConfirm(action,key,cb){post('/api/danger/confirm',{action:action,key:key},function(d){if(d.ok&&"
     "d.confirm_token)cb(d.confirm_token);else toast(d.error||T('web.err_fail'))})}\n"
-    "function track(ev,props){var d=props||{};d.event=ev;post('/api/track',d,function(){})}\n"
     "function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+("
     "'0'+d.getDate()).slice(-2)+' '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}\n"
     "function afRows(){var q=document.getElementById('qa').value.trim().toLowerCase(),f=document.getElementById('fa"

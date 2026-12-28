@@ -545,7 +545,6 @@ JS_V2 = (
     'function searchContent(){\n'
     "  CQUERY=document.getElementById('qc').value.trim();\n"
     "  if(!CQUERY){CRES=[];renderC();document.getElementById('ccount').textContent='';return}\n"
-    "  track('content_search',{n:1});\n"
     "  api('/api/content/search?q='+encodeURIComponent(CQUERY),function(d){\n"
     '    CRES=d.results||[];\n'
     "    document.getElementById('ccount').textContent=T('v2.content_count',{n:d.count||0});\n"
@@ -770,7 +769,6 @@ JS_V2 = (
     '    loadInvoices();\n'
     "    toast(d.truncated?T('v2.inv_scanned_trunc',{n:d.scanned,t:d.total,m:d.found}):T('v2.inv_scanned',{n:d.scan"
     'ned,m:d.found}));\n'
-    "    track('invoice_scan',{n:d.found});\n"
     '  },done);\n'
     '};\n'
     "document.getElementById('invreport').onclick=function(){window.location.href='/api/invoice/report'};\n"
@@ -801,7 +799,7 @@ JS_V2 = (
     "    document.getElementById('invpackpwd').value='';document.getElementById('invpackpwd2').value='';\n"
     '    if(plan.paths.length)INVSEL.clear();\n'
     "    toast(T('v2.inv_pack_done',{name:d.name,n:d.n}));\n"
-    "    loadInvoices();loadShareHist();track('reimbursement_pack',{n:d.n});\n"
+    "    loadInvoices();loadShareHist();\n"
     '  },function(){done()});\n'
     '};\n'
     "['invmonth','invstatusf','invonlydup','invonlyreview'].forEach(function(id){\n"
