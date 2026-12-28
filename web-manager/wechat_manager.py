@@ -21,7 +21,6 @@ import zlib
 import zipfile
 import ctypes
 import threading
-import webbrowser
 import time
 import secrets
 import mimetypes
@@ -58,6 +57,8 @@ REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "re
 # 手动选择性备份（P2）：每个任务一个子目录 + manifest.json，复制副本，不动源文件
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backups")
 BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_dirs.json")
+BACKUP_TASKS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_tasks.json")
+SHARE_DIRS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "share_dirs.json")
 BACKUP_INDEX_LOCK = threading.Lock()
 # v2.8 打包分享：生成的 ZIP 默认落此目录，便于发送；不动源文件
 SHARE_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "shares")
@@ -488,6 +489,24 @@ def save_config():
         os.replace(tmp, CONFIG_PATH)
 
 
+def _no_symlink_components(path):
+    """逐级校验路径已有组件不是符号链接/junction，防止词法路径绕过 realpath 守卫。"""
+    try:
+        ap = os.path.abspath(path)
+        drive = os.path.splitdrive(ap)[0]
+        cur = (drive + os.sep) if drive else os.sep
+        for part in [x for x in os.path.relpath(ap, cur).split(os.sep)
+                     if x and x != os.curdir]:
+            cur = os.path.join(cur, part)
+            if os.path.lexists(cur) and (
+                    os.path.islink(cur)
+                    or os.path.normcase(os.path.realpath(cur)) != os.path.normcase(cur)):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def validate_new_dest(raw):
     """校验用户输入的新归类目录，返回 (规范路径, 错误串)。"""
     if not isinstance(raw, str) or not raw.strip():
@@ -517,6 +536,8 @@ def validate_new_dest(raw):
     for root in detect_sources():
         if low.rstrip("\\") == os.path.abspath(root).lower().rstrip("\\"):
             return None, i18n.t("web.err_source")
+    if not _no_symlink_components(p):
+        return None, i18n.t("web.err_invalid_path")
     return p, None
 
 
@@ -524,6 +545,9 @@ def migrate_dest(new_dir):
     """把旧归类目录的文件迁移到新目录，返回统计。失败时尽量回滚。"""
     old = os.path.abspath(dest_dir())
     new = os.path.abspath(new_dir)
+    if not _no_symlink_components(new) or pathguard.is_network_path(new):
+        return {"ok": False, "moved": 0, "skipped": 0, "errors": ["invalid_dest"]}
+    old_real, new_real = os.path.realpath(old), os.path.realpath(new)
     files = []
     for dp, ds, fs in os.walk(old) if os.path.isdir(old) else []:
         for fn in fs:
@@ -535,7 +559,15 @@ def migrate_dest(new_dir):
     try:
         os.makedirs(new, exist_ok=True)
         for rel, src in files:
-            dst = os.path.join(new, rel)
+            ok_s, reason_s = pathguard.guard_file(src, [old_real], ())
+            if not ok_s:
+                errors.append(f"{rel}: {reason_s}")
+                continue
+            dst = os.path.join(new_real, rel)
+            ok_d, reason_d = pathguard.guard_destination(dst, [new_real], ())
+            if not ok_d:
+                errors.append(f"{rel}: {reason_d}")
+                continue
             try:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 if os.path.exists(dst):
@@ -544,9 +576,15 @@ def migrate_dest(new_dir):
                         continue
                     base, ext = os.path.splitext(dst)
                     i = 1
-                    while os.path.exists(f"{base} ({i}){ext}"):
+                    while True:
+                        cand = f"{base} ({i}){ext}"
+                        ok_c, reason_c = pathguard.guard_destination(cand, [new_real], ())
+                        if not ok_c:
+                            raise ValueError(reason_c)
+                        if not os.path.exists(cand):
+                            dst = cand
+                            break
                         i += 1
-                    dst = f"{base} ({i}){ext}"
                 shutil.move(src, dst)
                 done.append((src, dst))
                 moved += 1
@@ -636,25 +674,9 @@ def source_files(roots):
     """
     out = []
     for root in roots:
-        # 找出该根下所有账号的用户文件目录
-        file_dirs = []
-        for dp, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            norm = dp.replace("\\", "/")
-            base = os.path.basename(dp)
-            parent = os.path.basename(os.path.dirname(dp)).lower()
-            # 新版：.../<账号>/msg/file   旧版：.../<账号>/FileStorage/File
-            if (parent == "msg" and base.lower() == "file") or \
-               (parent == "filestorage" and base.lower() == "file"):
-                file_dirs.append(dp)
-                dirs[:] = []
-        # 每个文件目录对应自己的账号（不再把多账号合并成一个串）
-        fdir_account = {}
-        for d in file_dirs:
-            # 账号名：向上找 msg / FileStorage 的父目录
-            p = os.path.dirname(os.path.dirname(d))
-            fdir_account[d] = os.path.basename(p) or os.path.basename(root)
-
+        # 找出该根下所有账号的用户文件目录（root 自身为精确接收子根时亦兼容）
+        file_dirs = _find_file_dirs(root)
+        fdir_account = {d: _account_of(d, root) for d in file_dirs}
         for fdir in file_dirs:
             account = fdir_account.get(fdir, os.path.basename(root))
             for dp, dirs, files in os.walk(fdir):
@@ -1623,6 +1645,7 @@ def invoice_pack(paths=None, month="", title="", password="",
     res["month"] = month
     res["csv"] = bool(include_csv)
     if res.get("ok"):
+        _remember_share_dir(res.get("path") or out_path)
         _share_history_add({
             "path": res.get("path") or out_path,
             "name": os.path.basename(res.get("path") or out_path),
@@ -1660,31 +1683,111 @@ def _app_roots():
     return out
 
 
-def _registered_backup_roots():
-    """已登记的窄范围备份任务根：只授权 bk-* 任务目录本身，不含其宽泛父目录。"""
+def wechat_receive_roots(root):
+    """把微信根目录收窄到真实的用户接收文件子目录；无法识别则返回 []。"""
+    if not root or not os.path.isdir(root) or os.path.islink(root):
+        return []
+    r = os.path.abspath(root)
+    base = os.path.basename(r).lower()
+    parent = os.path.basename(os.path.dirname(r)).lower()
+    if base == "file" and parent in ("msg", "filestorage", "messagetemp"):
+        c = pathguard.canonical(r)
+        return [c] if c else []
+    if base == "filestorage":
+        c = pathguard.canonical(os.path.join(r, "File"))
+        return [c] if c and os.path.isdir(c) else []
     out = []
-    for parent in _load_backup_dirs():
-        if not os.path.isdir(parent):
-            continue
-        task = _narrow_backup_task_dir(parent)
-        if task:
-            if task not in out:
-                out.append(task)
-            continue
-        try:
-            for name in sorted(os.listdir(parent)):
-                if not name.startswith("bk-"):
-                    continue
-                task = _narrow_backup_task_dir(os.path.join(parent, name))
-                if task and task not in out:
-                    out.append(task)
-        except OSError:
-            pass
+
+    def add(p):
+        c = pathguard.canonical(p)
+        if c and c not in out:
+            out.append(c)
+
+    for rel in (("msg", "file"), ("FileStorage", "File"),
+                ("Message", "MessageTemp", "File")):
+        p = os.path.join(r, *rel)
+        if os.path.isdir(p):
+            add(p)
+    try:
+        for name in sorted(os.listdir(r)):
+            d = os.path.join(r, name)
+            if not os.path.isdir(d) or os.path.islink(d):
+                continue
+            for rel in (("msg", "file"), ("FileStorage", "File"),
+                        ("Message", "MessageTemp", "File")):
+                p = os.path.join(d, *rel)
+                if os.path.isdir(p):
+                    add(p)
+    except OSError:
+        pass
     return out
 
 
+def _registered_backup_roots():
+    """仅授权本应用显式登记的精确备份任务目录，不自动发现兄弟目录。"""
+    out = []
+    try:
+        if os.path.isfile(BACKUP_TASKS_INDEX):
+            with open(BACKUP_TASKS_INDEX, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list):
+                for x in d:
+                    if not isinstance(x, str) or not x:
+                        continue
+                    task = _narrow_backup_task_dir(x)
+                    if task and os.path.isdir(task) and task not in out:
+                        out.append(task)
+    except Exception:
+        pass
+    return out
+
+
+def _registered_share_roots():
+    """仅授权本应用实际写出过分享包的精确目录（不自动发现任意历史路径）。"""
+    out = []
+    try:
+        if os.path.isfile(SHARE_DIRS_INDEX):
+            with open(SHARE_DIRS_INDEX, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list):
+                for x in d:
+                    if not isinstance(x, str) or not x:
+                        continue
+                    c = pathguard.canonical(x)
+                    if (c and os.path.isdir(c) and not pathguard.is_network_path(c)
+                            and not any(pathguard.is_same_or_within(c, s)
+                                        for s in _source_roots_guard())
+                            and c not in out):
+                        out.append(c)
+    except Exception:
+        pass
+    return out
+
+
+def _remember_share_dir(zip_path):
+    """登记本应用写出分享包所在的精确目录，供后续列表/读取。"""
+    try:
+        d = pathguard.canonical(os.path.dirname(os.path.abspath(zip_path)))
+        if not d or pathguard.is_network_path(d) or not os.path.isdir(d):
+            return False
+        if not (pathguard.is_same_or_within(d, SHARE_DIR)
+                or pathguard.is_same_or_within(d, dest_dir())
+                or _policy_dest_ok(d)):
+            return False
+        with BACKUP_INDEX_LOCK:
+            dirs = _registered_share_roots()
+            if d not in dirs:
+                dirs.append(d)
+                os.makedirs(os.path.dirname(SHARE_DIRS_INDEX), exist_ok=True)
+                with open(SHARE_DIRS_INDEX, "w", encoding="utf-8") as f:
+                    json.dump(dirs, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
 def _source_roots_guard():
-    """禁止删除/回收的微信源目录（自动探测 + 手动配置）。"""
+    """禁止删除/回收的微信源目录（自动探测 + 手动配置，宽范围 fail-closed）。"""
     out = []
     for p in all_source_roots() + list((CFG or {}).get("source_dirs") or []):
         c = pathguard.canonical(p)
@@ -1693,10 +1796,21 @@ def _source_roots_guard():
     return out
 
 
-def _input_roots():
-    """允许读取/复制的权威根：微信接收目录 + 归档目录 + 应用自有目录 + 已登记备份根。"""
+def _authorized_source_roots():
+    """允许读取/复制的微信源范围：仅真实接收文件子目录，不含其宽泛父目录。"""
     out = []
-    for p in _app_roots() + _registered_backup_roots() + _source_roots_guard():
+    for p in all_source_roots() + list((CFG or {}).get("source_dirs") or []):
+        for c in wechat_receive_roots(p):
+            if c not in out:
+                out.append(c)
+    return out
+
+
+def _input_roots():
+    """允许读取/复制的权威根：微信接收子目录 + 归档目录 + 应用自有目录 + 已登记备份任务。"""
+    out = []
+    for p in (_app_roots() + _registered_backup_roots()
+              + _registered_share_roots() + _authorized_source_roots()):
         if p not in out:
             out.append(p)
     return out
@@ -1834,22 +1948,39 @@ def enumerate_accounts():
     return sorted(accs)
 
 
+def _is_receive_dir(path):
+    """路径自身是否为微信用户接收文件目录（msg/file 或 FileStorage/File）。"""
+    base = os.path.basename(path).lower()
+    parent = os.path.basename(os.path.dirname(path)).lower()
+    return base == "file" and parent in ("msg", "filestorage")
+
+
 def _find_file_dirs(root):
-    """找出一个源根下所有账号的用户文件目录（新版 msg/file、旧版 FileStorage/File）。"""
+    """找出一个源根下所有账号的用户文件目录（新版 msg/file、旧版 FileStorage/File）。
+
+    当 root 自身已是接收目录（例如精确授权的子根）时，继续下探其中可能存在的
+    账号结构；没有更深接收目录时才把 root 自身当作收集目录。
+    """
     found = []
+    r = os.path.abspath(root)
     for dp, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
-        base = os.path.basename(dp)
-        parent = os.path.basename(os.path.dirname(dp)).lower()
-        if (parent == "msg" and base.lower() == "file") or \
-           (parent == "filestorage" and base.lower() == "file"):
+        if _is_receive_dir(dp):
+            if os.path.normcase(os.path.abspath(dp)) == os.path.normcase(r):
+                continue
             found.append(dp)
             dirs[:] = []
+    if _is_receive_dir(r) and not found:
+        found.append(root)
     return found
 
 
 def _account_of(fdir, root):
-    """从文件目录向上两层取账号名。"""
+    """从文件目录向上两层取账号名；精确接收子根按其下第一层取账号名。"""
+    if _is_receive_dir(root):
+        rel = os.path.relpath(fdir, root)
+        if rel != os.curdir and not rel.startswith(".."):
+            return rel.split(os.sep)[0]
     p = os.path.dirname(os.path.dirname(fdir))
     return os.path.basename(p) or os.path.basename(root)
 
@@ -2416,20 +2547,22 @@ def _load_backup_dirs():
     return dirs
 
 
-def _remember_backup_dir(dest):
-    """把自定义备份目录记入列表索引（不扩大文件读写/打开/回收权限）。"""
-    dest = os.path.abspath(dest)
+def _remember_backup_task(task_dir):
+    """只登记本应用独占创建的精确备份任务目录（不登记宽泛父目录，不发现兄弟目录）。"""
+    task = _narrow_backup_task_dir(task_dir)
+    if not task or not os.path.isdir(task):
+        return False
     try:
-        os.makedirs(os.path.dirname(BACKUP_INDEX), exist_ok=True)
+        os.makedirs(os.path.dirname(BACKUP_TASKS_INDEX), exist_ok=True)
         with BACKUP_INDEX_LOCK:
-            # 读改写必须整体持锁，否则并发登记会丢目录
-            dirs = _load_backup_dirs()
-            if dest not in dirs:
-                dirs.append(dest)
-                with open(BACKUP_INDEX, "w", encoding="utf-8") as f:
-                    json.dump(dirs, f, ensure_ascii=False)
+            tasks = _registered_backup_roots()
+            if task not in tasks:
+                tasks.append(task)
+                with open(BACKUP_TASKS_INDEX, "w", encoding="utf-8") as f:
+                    json.dump(tasks, f, ensure_ascii=False)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _find_file_meta(path):
@@ -2460,18 +2593,27 @@ def backup_create(paths, dest="", template="", keep_rel=False):
         os.makedirs(dest, exist_ok=True)
     except Exception as e:
         return {"ok": False, "error": str(e)}
-    tid = datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
-    task_dir = os.path.join(dest, "bk-" + tid)
-    try:
-        os.makedirs(task_dir, exist_ok=True)
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-    # 只登记本次创建的独占任务目录：restore 可读，但不会扩大整个 dest 的权限
+    # 独占创建本次任务目录：绝非复用/授权先前存在的 bk-* 目录
+    task_dir = ""
+    for _ in range(5):
+        tid = datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
+        cand = os.path.join(dest, "bk-" + tid)
+        try:
+            os.mkdir(cand)
+            tid, task_dir = tid, cand
+            break
+        except FileExistsError:
+            continue
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    if not task_dir:
+        return {"ok": False, "error": "cannot create task dir"}
     ok_task, reason_task = pathguard.guard_output_dir(
         task_dir, [os.path.realpath(dest)], _source_roots_guard())
     if not ok_task:
         return {"ok": False, "error": reason_task}
-    _remember_backup_dir(dest)
+    if not _remember_backup_task(task_dir):
+        return {"ok": False, "error": "cannot register task dir"}
     saved, failed = [], []
     seen = {}
     meta_cache = ({os.path.abspath(x["path"]): x for x in
@@ -2609,7 +2751,7 @@ def share_list():
         p = x.get("path")
         if isinstance(p, str) and p:
             ap = os.path.abspath(p)
-            if os.path.isfile(ap):
+            if _guard_input(ap)[0] and os.path.isfile(ap):
                 by_path[ap] = x
     try:
         if os.path.isdir(SHARE_DIR):
@@ -2743,6 +2885,7 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
     res = share.build_zip(valid, out_path, names=names, rels=rels, password=password)
     res.setdefault("dest", dest)
     if res.get("ok"):
+        _remember_share_dir(res.get("path") or out_path)
         _share_history_add({
             "path": res.get("path") or out_path,
             "name": os.path.basename(res.get("path") or out_path),
@@ -2759,32 +2902,52 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
 
 
 def backup_list():
-    """列出备份任务（按时间倒序），扫描所有已知备份根目录。"""
+    """列出备份任务（按时间倒序），仅默认备份根与本应用显式登记的任务目录。"""
     out = []
-    for root in _load_backup_dirs():
-        try:
-            for name in sorted(os.listdir(root), reverse=True):
-                meta = os.path.join(root, name, "manifest.json")
-                if not os.path.isfile(meta):
-                    continue
-                try:
-                    with open(meta, encoding="utf-8") as f:
-                        d = json.load(f)
-                    d["task_dir"] = os.path.dirname(meta)
-                    out.append(d)
-                except Exception:
-                    continue
-        except Exception:
+    roots = [pathguard.canonical(BACKUP_DIR)]
+    for t in _registered_backup_roots():
+        if not pathguard.is_same_or_within(t, BACKUP_DIR) and t not in roots:
+            roots.append(t)
+    for root in roots:
+        if not root:
             continue
+        is_task = bool(_narrow_backup_task_dir(root))
+        metas = [os.path.join(root, "manifest.json")] if is_task else []
+        if not is_task:
+            try:
+                metas = [os.path.join(root, name, "manifest.json")
+                         for name in sorted(os.listdir(root), reverse=True)]
+            except OSError:
+                metas = []
+        for meta in metas:
+            if not os.path.isfile(meta):
+                continue
+            try:
+                with open(meta, encoding="utf-8") as f:
+                    d = json.load(f)
+                d["task_dir"] = os.path.dirname(meta)
+                out.append(d)
+            except Exception:
+                continue
     out.sort(key=lambda x: x.get("time", ""), reverse=True)
     return out
 
 
 def _backup_meta(bid):
     tid = os.path.basename(str(bid))
-    for root in _load_backup_dirs():
-        meta = os.path.join(root, "bk-" + tid, "manifest.json")
-        if os.path.isfile(meta):
+    roots = [pathguard.canonical(BACKUP_DIR)]
+    for t in _registered_backup_roots():
+        if not pathguard.is_same_or_within(t, BACKUP_DIR) and t not in roots:
+            roots.append(t)
+    for root in roots:
+        if not root:
+            continue
+        is_task = bool(_narrow_backup_task_dir(root))
+        cands = ([os.path.join(root, "manifest.json")] if is_task
+                 else [os.path.join(root, "bk-" + tid, "manifest.json")])
+        for meta in cands:
+            if os.path.isfile(meta) and (is_task
+                                         or os.path.basename(os.path.dirname(meta)) == "bk-" + tid):
                 with open(meta, encoding="utf-8") as f:
                     return json.load(f), os.path.dirname(meta)
     return None, None
@@ -3313,6 +3476,56 @@ def _os_open_path(path, reveal=False):
         if sys.platform == "darwin":
             return _mac_nsworkspace(p, reveal=reveal)
         return _linux_gio_open(os.path.dirname(p) if reveal else p)
+    except Exception:
+        return False
+
+
+def _open_local_url(url):
+    """打开本机服务地址：系统原生桌面 API，不经 webbrowser 模块或外部命令。"""
+    if not isinstance(url, str) or not re.fullmatch(
+            r"http://(127\.0\.0\.1|localhost):\d+/(?:\?[^\s]*)?", url):
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            shell32 = ctypes.WinDLL("shell32.dll")
+            shell32.ShellExecuteW.argtypes = [
+                wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int]
+            shell32.ShellExecuteW.restype = wintypes.HINSTANCE
+            return int(shell32.ShellExecuteW(None, "open", url, None, None, 1) or 0) > 32
+        if sys.platform == "darwin":
+            ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+            objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+            objc.objc_getClass.argtypes = [ctypes.c_char_p]
+            objc.objc_getClass.restype = ctypes.c_void_p
+            objc.sel_getUid.argtypes = [ctypes.c_char_p]
+            objc.sel_getUid.restype = ctypes.c_void_p
+            fn = objc.objc_msgSend
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            fn.restype = ctypes.c_void_p
+
+            def msg(cls, sel, arg):
+                return fn(cls, objc.sel_getUid(sel), arg)
+
+            nsstr = objc.objc_getClass(b"NSString")
+            nsurl = objc.objc_getClass(b"NSURL")
+            ws = msg(objc.objc_getClass(b"NSWorkspace"), b"sharedWorkspace", None)
+            s = msg(nsstr, b"stringWithUTF8String:", url.encode("utf-8"))
+            u = msg(nsurl, b"URLWithString:", s)
+            return bool(u and ws and fn(ws, objc.sel_getUid(b"openURL:"), u))
+        gio = ctypes.CDLL("libgio-2.0.so.0")
+        glib = ctypes.CDLL("libglib-2.0.so.0")
+        gio.g_app_info_launch_default_for_uri.argtypes = [
+            ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        gio.g_app_info_launch_default_for_uri.restype = ctypes.c_int
+        glib.g_error_free.argtypes = [ctypes.c_void_p]
+        glib.g_error_free.restype = None
+        err = ctypes.c_void_p()
+        ok = gio.g_app_info_launch_default_for_uri(url.encode("utf-8"), None,
+                                                   ctypes.byref(err))
+        if err.value:
+            glib.g_error_free(err)
+        return bool(ok)
     except Exception:
         return False
 
@@ -4281,15 +4494,27 @@ class Handler(BaseHTTPRequestHandler):
                     mtime = os.path.getmtime(p)
                     sender = (f or {}).get("sender") or sender_of(p, name)
                     out_name = render_export_name(template, name, mtime, sender)
-                    target = os.path.join(dest, out_name)
+                    dest_real = os.path.realpath(dest)
+                    target = os.path.join(dest_real, out_name)
+                    ok_t, reason_t = pathguard.guard_destination(
+                        target, [dest_real], _source_roots_guard())
+                    if not ok_t:
+                        raise ValueError(reason_t)
                     if os.path.exists(target) and sha256(target) == sha256(p):
                         continue
                     if os.path.exists(target):
                         base, ext = os.path.splitext(out_name)
                         i = 1
-                        while os.path.exists(os.path.join(dest, f"{base} ({i}){ext}")):
+                        while True:
+                            cand = os.path.join(dest_real, f"{base} ({i}){ext}")
+                            ok_c, reason_c = pathguard.guard_destination(
+                                cand, [dest_real], _source_roots_guard())
+                            if not ok_c:
+                                raise ValueError(reason_c)
+                            if not os.path.exists(cand):
+                                target = cand
+                                break
                             i += 1
-                        target = os.path.join(dest, f"{base} ({i}){ext}")
                     shutil.copy2(p, target)
                     exported.append(os.path.basename(target))
                 except Exception as e:
@@ -4345,6 +4570,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(p, str) or not os.path.isdir(p):
                 return self.send_json({"ok": False, "error": i18n.t("web.err_invalid_path")})
             ap = os.path.abspath(p)
+            if not wechat_receive_roots(ap):
+                return self.send_json({"ok": False,
+                                       "error": i18n.t("web.err_invalid_path")})
             cur = [x for x in (CFG.get("source_dirs") or []) if os.path.abspath(x) != ap]
             cur.append(ap)
             CFG["source_dirs"] = cur
@@ -4533,7 +4761,7 @@ def _service_already_running():
 def main():
     if _service_already_running():
         print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
-        webbrowser.open(f"http://{HOST}:{PORT}/")
+        _open_local_url(f"http://{HOST}:{PORT}/")
         return
     save_access_token()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
@@ -4541,7 +4769,7 @@ def main():
     print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
     print(i18n.t("web.start_dest"), dest_dir())
     print(i18n.t("web.start_hint"))
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    threading.Timer(0.8, lambda: _open_local_url(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

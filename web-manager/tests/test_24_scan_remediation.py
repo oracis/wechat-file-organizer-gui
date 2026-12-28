@@ -113,7 +113,8 @@ class TestOutputCapabilitySeparation(unittest.TestCase):
         with Sandbox() as sb:
             home = os.path.realpath(os.path.expanduser("~"))
             self.assertFalse(m._policy_dest_ok(home))
-            self.assertFalse(m._policy_dest_ok(os.path.dirname(sb.src)))
+            self.assertFalse(m._policy_dest_ok(
+                os.path.dirname(os.path.dirname(os.path.dirname(sb.src)))))
             self.assertTrue(m._policy_dest_ok(os.path.join(sb.tmp, "sub_out")))
 
     def test_backup_authorization_is_narrow_task_dir(self):

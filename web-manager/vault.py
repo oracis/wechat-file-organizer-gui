@@ -130,6 +130,7 @@ class Vault:
     def __init__(self, root, confirm_verifier=None, authorized_roots=None,
                  export_roots=None, denied_roots=()):
         self.root = os.path.abspath(root)
+        self.storage_root = os.path.realpath(self.root)
         self._key = None                   # (enc_key, mac_key)，lock() 清除
         self._manifest = None              # 解锁后的明文清单 dict
         self._opened = []                  # open() 解密明文：(fid, path, 唯一子目录, 外层工作目录)
@@ -137,13 +138,33 @@ class Vault:
         self._lock = threading.RLock()
         # 实现级二次确认校验器：缺省为 None，即拒绝一切永久删除（不依赖浏览器 confirm）
         self.confirm_verifier = confirm_verifier
-        # 实现级授权策略：宿主须显式传入输入根、导出根与禁止根；
-        # 缺省以 root 的父目录作为工作区根，兼容独立调用与单测。
-        self.authorized_roots = list(authorized_roots) if authorized_roots is not None \
-            else [os.path.dirname(self.root)]
-        self.export_roots = list(export_roots) if export_roots is not None \
-            else list(self.authorized_roots)
-        self.denied_roots = list(denied_roots or ())
+        # 实现级授权策略必填：不再隐式授权 root 的整个父目录；策略缺省即零授权。
+        self.authorized_roots = [os.path.realpath(os.path.abspath(x))
+                                 for x in (authorized_roots or [])]
+        self.export_roots = [os.path.realpath(os.path.abspath(x))
+                             for x in (export_roots or [])]
+        self.denied_roots = [os.path.realpath(os.path.abspath(x))
+                             for x in (denied_roots or ())]
+
+    def _guard_storage(self, path):
+        """内部元数据/清单/密文路径必须在专用 storage_root 内且无符号链接跳板。"""
+        try:
+            target = os.path.abspath(path)
+            root = self.storage_root
+            if os.path.islink(root) or os.path.normcase(os.path.realpath(root)) != os.path.normcase(root):
+                return False, "invalid_storage_root"
+            rel = os.path.relpath(target, root)
+            if rel == ".." or rel.startswith(".." + os.sep):
+                return False, "outside_storage_root"
+            cur = root
+            parts = [] if rel == "." else rel.split(os.sep)
+            for part in parts:
+                cur = os.path.join(cur, part)
+                if os.path.islink(cur) or os.path.normcase(os.path.realpath(cur)) != os.path.normcase(cur):
+                    return False, "storage_symlink"
+            return True, ""
+        except (OSError, ValueError):
+            return False, "invalid_storage_path"
 
     def _guard_source(self, path):
         """待加密源必须 realpath 落在 authorized_roots 内且不在 denied_roots 内。"""
@@ -204,11 +225,16 @@ class Vault:
         # fid 由本模块生成（hex），仍做白名单校验防目录穿越
         if not fid or any(c not in "0123456789abcdef-" for c in fid):
             raise ValueError("bad id")
-        return os.path.join(self.blob_dir, fid + ".bin")
+        p = os.path.join(self.blob_dir, fid + ".bin")
+        ok, reason = self._guard_storage(p)
+        if not ok:
+            raise ValueError(reason)
+        return p
 
     # ---------- 状态 ----------
     def exists(self):
-        return os.path.isfile(self.meta_path)
+        ok, _ = self._guard_storage(self.meta_path)
+        return ok and os.path.isfile(self.meta_path)
 
     def unlocked(self):
         return self._key is not None and self._manifest is not None
@@ -254,7 +280,13 @@ class Vault:
                     keep.append(item)
                     continue
                 try:
-                    if p and os.path.isfile(p):
+                    ok_p, reason_p = self._guard_dest(os.path.dirname(p)) if p else (False, "invalid_path")
+                    ok_s, _ = self._guard_storage(p) if p else (False, "")
+                    if not ok_p or ok_s:
+                        keep.append(item)
+                        self._cleanup_failed.append({"path": p, "error": reason_p or "storage_overlap"})
+                        continue
+                    if os.path.isfile(p):
                         os.remove(p)
                         cleaned += 1
                 except Exception as e:
@@ -279,7 +311,12 @@ class Vault:
             if self.exists():
                 return {"ok": False, "error": "保险箱已存在"}
             try:
+                for p in (self.root, self.meta_path, self.manifest_path, self.blob_dir):
+                    ok_s, reason_s = self._guard_storage(p)
+                    if not ok_s:
+                        return {"ok": False, "error": reason_s}
                 os.makedirs(self.blob_dir, exist_ok=True)
+                _harden_dir(self.blob_dir)
                 salt = os.urandom(16)
                 enc_key, mac_key = derive(password, salt)
                 meta = {"version": 1, "iterations": ITERATIONS,
@@ -300,6 +337,10 @@ class Vault:
             if not isinstance(password, str):
                 return {"ok": False, "error": "密码错误"}
             try:
+                for p in (self.meta_path, self.manifest_path, self.blob_dir):
+                    ok_s, reason_s = self._guard_storage(p)
+                    if not ok_s:
+                        return {"ok": False, "error": "解锁失败：%s" % reason_s}
                 with open(self.meta_path, "r", encoding="utf-8") as f:
                     meta = json.load(f)
                 salt = bytes.fromhex(meta["salt"])
@@ -322,6 +363,9 @@ class Vault:
     def _save_manifest(self):
         if not self.unlocked():
             raise RuntimeError("vault locked")
+        ok_s, reason_s = self._guard_storage(self.manifest_path)
+        if not ok_s:
+            raise RuntimeError(reason_s)
         enc_key, mac_key = self._key
         raw = json.dumps(self._manifest, ensure_ascii=False, indent=2).encode("utf-8")
         blob = self._encrypt_bytes(raw, enc_key, mac_key)
@@ -532,10 +576,16 @@ class Vault:
         return chacha20_xor(enc_key, 0, nonce, ct)
 
     def _encrypt_file(self, src, dst):
+        ok, reason = self._guard_storage(dst)
+        if not ok:
+            raise ValueError(reason)
         enc_key, mac_key = self._key
         nonce = os.urandom(12)
         h = hmac.new(mac_key, MAGIC + nonce, hashlib.sha256)
         tmp = dst + ".tmp"
+        ok_t, reason_t = self._guard_storage(tmp)
+        if not ok_t:
+            raise ValueError(reason_t)
         with open(src, "rb") as fi, open(tmp, "wb") as fo:
             fo.write(MAGIC); fo.write(nonce); fo.write(b"\x00" * 32)
             counter = 0
@@ -550,6 +600,9 @@ class Vault:
         os.replace(tmp, dst)
 
     def _decrypt_file(self, src, dst):
+        ok, reason = self._guard_storage(src)
+        if not ok:
+            raise ValueError(reason)
         enc_key, mac_key = self._key
         with open(src, "rb") as f:
             head = f.read(48)
@@ -591,16 +644,34 @@ class Vault:
             base = base.replace(ch, "_")
         return base[:120]
 
-    @staticmethod
-    def _atomic_json(path, obj):
-        Vault._atomic_bytes(path, json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"))
+    def _atomic_json(self, path, obj):
+        self._atomic_bytes(path, json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"))
 
-    @staticmethod
-    def _atomic_bytes(path, data):
+    def _atomic_bytes(self, path, data):
+        ok_s, reason_s = self._guard_storage(path)
+        if not ok_s:
+            raise RuntimeError(reason_s)
         d = os.path.dirname(path)
         if d:
+            ok_d, reason_d = self._guard_storage(d)
+            if not ok_d:
+                raise RuntimeError(reason_d)
             os.makedirs(d, exist_ok=True)
         tmp = path + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
+        ok_t, reason_t = self._guard_storage(tmp)
+        if not ok_t:
+            raise RuntimeError(reason_t)
+        try:
+            with _create_private_file(tmp) as f:
+                f.write(data)
+            ok_f, reason_f = self._guard_storage(tmp)
+            if not ok_f:
+                raise RuntimeError(reason_f)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                if os.path.isfile(tmp) and not os.path.islink(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise

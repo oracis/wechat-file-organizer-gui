@@ -91,9 +91,10 @@ class TestBackupCreate(unittest.TestCase):
             p = sb.mkfile("a.pdf", b"A")
             res = m.backup_create([p], dest=custom, template="[原名]")
             self.assertTrue(res["ok"], res)
-            with open(m.BACKUP_INDEX, encoding="utf-8") as f:
+            with open(m.BACKUP_TASKS_INDEX, encoding="utf-8") as f:
                 dirs = json.load(f)
-            self.assertIn(os.path.abspath(custom), dirs)
+            self.assertIn(os.path.join(os.path.abspath(custom), "bk-" + res["id"]), dirs)
+            self.assertNotIn(os.path.abspath(custom), dirs)
             items = m.backup_list()
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0]["id"], res["id"])

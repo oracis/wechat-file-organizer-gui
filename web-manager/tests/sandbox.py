@@ -30,6 +30,7 @@ import wechat_manager as m  # noqa: E402
 
 PATH_ATTRS = (
     "CONFIG_PATH", "TRASH_DIR", "REPORT_DIR", "BACKUP_DIR", "BACKUP_INDEX",
+    "BACKUP_TASKS_INDEX", "SHARE_DIRS_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
     "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
     "ARCHIVE_LOG_PATH", "ALIASES_PATH",
@@ -45,7 +46,9 @@ class Sandbox:
         self.tmp = tempfile.mkdtemp(prefix="wdm_test_")
         self.state = os.path.join(self.tmp, "state")
         self.home = os.path.join(self.tmp, "home")
-        self.src = os.path.join(self.tmp, "wechat")
+        # 沙箱源根本身就是精确的用户接收目录 <账号>/msg/file，
+        # 与 v2.12.6 起「仅授权真实接收子目录」的边界模型一致
+        self.src = os.path.join(self.tmp, "wechat", "wxid_sandbox", "msg", "file")
         self.dest = os.path.join(self.tmp, "dest")
         self.recycle = os.path.join(self.tmp, "recycle")
         for d in (self.state, self.home, self.src, self.dest, self.recycle):
@@ -68,6 +71,8 @@ class Sandbox:
             "REPORT_DIR": os.path.join(self.state, "reports"),
             "BACKUP_DIR": os.path.join(self.state, "backups"),
             "BACKUP_INDEX": os.path.join(self.state, "backup_dirs.json"),
+            "BACKUP_TASKS_INDEX": os.path.join(self.state, "backup_tasks.json"),
+            "SHARE_DIRS_INDEX": os.path.join(self.state, "share_dirs.json"),
             "RULES_PATH": os.path.join(self.state, "rules.json"),
             "TAGS_PATH": os.path.join(self.state, "tags.json"),
             "EVENTS_PATH": os.path.join(self.state, "events.jsonl"),

@@ -57,7 +57,9 @@ class TestDangerConfirmCore(unittest.TestCase):
 
     def test_vault_delete_requires_token_even_direct_call(self):
         with Sandbox() as sb:
-            v = m.vault.Vault(sb.dest, confirm_verifier=m.verify_danger_confirm)
+            v = m.vault.Vault(sb.dest, confirm_verifier=m.verify_danger_confirm,
+                              authorized_roots=[sb.dest, sb.src],
+                              export_roots=[sb.state])
             v.init("secret123")
             p = sb.mkfile("vault-src.txt", b"DATA")
             self.assertTrue(v.add([p])["ok"])
@@ -70,7 +72,9 @@ class TestDangerConfirmCore(unittest.TestCase):
 
     def test_vault_without_verifier_denies_delete(self):
         with Sandbox() as sb:
-            v = m.vault.Vault(sb.dest)
+            v = m.vault.Vault(sb.dest,
+                              authorized_roots=[sb.dest, sb.src],
+                              export_roots=[sb.state])
             v.init("secret123")
             p = sb.mkfile("vault-src.txt", b"DATA")
             self.assertTrue(v.add([p])["ok"])

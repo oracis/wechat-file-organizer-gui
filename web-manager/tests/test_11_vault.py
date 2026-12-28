@@ -76,7 +76,8 @@ class TestVaultCore(unittest.TestCase):
         self.root = os.path.join(os.environ.get("TEMP", "/tmp"),
                                  "wfm_vault_ut_" + os.urandom(4).hex())
         self.v = vault.Vault(os.path.join(self.root, "vault"),
-                             confirm_verifier=lambda t, a, k: t == "test-confirm")
+                             confirm_verifier=lambda t, a, k: t == "test-confirm",
+                             authorized_roots=[self.root], export_roots=[self.root])
         self.src = os.path.join(self.root, "src")
         os.makedirs(self.src, exist_ok=True)
 

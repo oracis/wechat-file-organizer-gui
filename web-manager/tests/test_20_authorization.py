@@ -148,12 +148,14 @@ class TestExportBackupAuthorization(unittest.TestCase):
 class TestVaultAndI18n(unittest.TestCase):
     def test_cleanup_temp_keeps_tracking_on_failure(self):
         with Sandbox() as sb:
-            v = m.vault.Vault(sb.dest, confirm_verifier=lambda a, k, t: False)
+            v = m.vault.Vault(sb.dest, confirm_verifier=lambda a, k, t: False,
+                              authorized_roots=[sb.dest, sb.src],
+                              export_roots=[sb.state])
             v.init("secret123")
             p = sb.mkfile("a.txt", b"DATA", base=sb.dest)
             v.add([p])
             fid = v.list()["items"][0]["id"]
-            res = v.open(fid)
+            res = v.open(fid, workdir=sb.state)
             self.assertTrue(res["ok"], res)
             with mock.patch("os.remove", side_effect=PermissionError("locked")):
                 cleaned = v.cleanup_temp()

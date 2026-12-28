@@ -46,12 +46,15 @@ JS_V2 = (
     "    var enc=x.encrypted===true?T('v2.share_enc_yes'):(x.encrypted===false?T('v2.share_enc_no'):'—');\n"
     "    var n=(typeof x.n==='number')?x.n:'—';\n"
     "    var loc=(x.dest||'').split(/[\\\\/]/).pop()||x.dest||'';\n"
-    '    return \'<tr><td class="mut">\'+esc(x.time||\'\')+\'</td><td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)'
+    '    return \'<tr><td class="mut">\'+esc(x.time||\'\')+\'</t'
+    'd><td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)'
     "+'</td>'+\n"
-    '      \'<td class="mut num">\'+esc(String(n))+\'</td><td class="mut num">\'+fmt(x.bytes||0)+\'</td><td class="mut">'
+    '      \'<td class="mut num">\'+esc(String(n))+\'</td><td '
+    'class="mut num">\'+fmt(x.bytes||0)+\'</td><td class="mut">'
     "'+esc(enc)+'</td>'+\n"
     '      \'<td class="mut" title="\'+esc(x.dest||\'\')+\'">\'+esc(loc)+\'</td>\'+\n'
-    '      \'<td class="act"><button data-so="\'+i+\'">\'+esc(T(\'v2.share_locate\'))+\'</button> <button data-sx="\'+i+\'">'
+    '      \'<td class="act"><button data-so="\'+i+\'">\'+esc(T'
+    '(\'v2.share_locate\'))+\'</button> <button data-sx="\'+i+\'">'
     "'+esc(T('v2.share_delete'))+'</button></td></tr>';\n"
     "  }).join('');\n"
     "  empty.style.display=items.length?'none':'block';\n"
@@ -79,7 +82,8 @@ JS_V2 = (
     'function ruleCatsBox(sel){\n'
     "  var keys=['documents','images','archives','videos','audio','others'],sels=Array.isArray(sel)?sel:[];\n"
     "  document.getElementById('rulecats').innerHTML=keys.map(function(k){\n"
-    '    return \'<label class="chk"><input type="checkbox" data-cat="\'+k+\'"\'+(sels.indexOf(k)>=0?\' checked\':\'\')+\'> '
+    '    return \'<label class="chk"><input type="checkbox" data'
+    '-cat="\'+k+\'"\'+(sels.indexOf(k)>=0?\' checked\':\'\')+\'> '
     "<span>'+esc(T('cat.'+k))+'</span></label>';\n"
     "  }).join('');\n"
     '}\n'
@@ -132,7 +136,8 @@ JS_V2 = (
     '  if(!tb)return;\n'
     '  var items=RULELIST||[];\n'
     '  tb.innerHTML=items.map(function(r){\n'
-    '    return \'<tr><td><b>\'+esc(r.name)+\'</b><br><span class="mut">\'+esc(T(r.enabled?\'v2.rule_on\':\'v2.rule_off\'))'
+    '    return \'<tr><td><b>\'+esc(r.name)+\'</b><br><span clas'
+    's="mut">\'+esc(T(r.enabled?\'v2.rule_on\':\'v2.rule_off\'))'
     "+'</span></td>'\n"
     '      +\'<td class="mut">\'+esc(ruleCond(r))+\'</td>\'\n'
     '      +\'<td class="mut" title="\'+esc(r.subdir||DEST)+\'">\'+esc(r.subdir||T(\'v2.rule_root\'))+\'</td>\'\n'
@@ -155,7 +160,8 @@ JS_V2 = (
     '    return \'<div class="kv"><b>\'+esc(x.name)+\'</b><span class="mut">\'+fmt(x.size)\n'
     "      +(x.sender?' · '+esc(x.sender):'')+' · '+esc(x.subdir||T('v2.rule_root'))+'</span></div>';\n"
     '  }).join(\'\')||\'<div class="hint">\'+esc(T(\'v2.rule_no_match\'))+\'</div>\';\n'
-    '  if(d.truncated)document.getElementById(\'ruleprev-body\').innerHTML+=\'<div class="hint">\'+esc(T(\'v2.rule_trunc'
+    '  if(d.truncated)document.getElementById(\'ruleprev-body\''
+    ').innerHTML+=\'<div class="hint">\'+esc(T(\'v2.rule_trunc'
     "ated'))+'</div>';\n"
     "  document.getElementById('ruleprevgo').style.display=RULEPREVID?'':'none';\n"
     "  document.getElementById('ruleprevmask').classList.add('on');\n"
@@ -327,7 +333,8 @@ JS_V2 = (
     '}\n'
     'function cardsHTML(byCat){\n'
     '  return Object.keys(byCat).map(function(c){\n'
-    '    var v=byCat[c];return \'<div class="card"><div class="k">\'+esc(T(\'cat.\'+c))+\'</div><div class="v">\'+v.count'
+    '    var v=byCat[c];return \'<div class="card"><div class="'
+    'k">\'+esc(T(\'cat.\'+c))+\'</div><div class="v">\'+v.count'
     '+\'</div><div class="s">\'+fmt(v.bytes)+\'</div></div>\'}).join(\'\');\n'
     '}\n'
     'function loadDash(){\n'
@@ -339,29 +346,42 @@ JS_V2 = (
     "    document.getElementById('srchint').textContent=T('v2.src_accounts')+': '+(d.src_accounts||[]).join(', ');\n"
     "    document.getElementById('srccards').innerHTML=cardsHTML(d.src_by_cat);\n"
     "    document.getElementById('srcbig').innerHTML=(d.src_big||[]).map(function(x){\n"
-    '      return \'<tr><td class="name" title="\'+esc(x.rel||x.path)+\'">\'+esc(x.name)+\'</td><td class="mut">\'+esc(x.'
-    'account||\'\')+\'</td><td><span class="tag t-\'+x.cat+\'">\'+esc(T(\'cat.\'+x.cat))+\'</span></td><td class="num mut">\''
-    '+fmt(x.size)+\'</td><td>\'+lvBadge(x)+\'</td></tr>\'}).join(\'\')||\'<tr><td colspan="5" class="mut">—</td></tr>\';\n'
+    '      return \'<tr><td class="name" title="\'+esc(x.rel||x'
+    '.path)+\'">\'+esc(x.name)+\'</td><td class="mut">\'+esc(x.'
+    'account||\'\')+\'</td><td><span class="tag t-\'+x.cat+\'">\''
+    '+esc(T(\'cat.\'+x.cat))+\'</span></td><td class="num mut">\''
+    '+fmt(x.size)+\'</td><td>\'+lvBadge(x)+\'</td></tr>\'}).joi'
+    'n(\'\')||\'<tr><td colspan="5" class="mut">—</td></tr>\';\n'
     "    document.getElementById('srcsafe').innerHTML=(d.src_safe||[]).map(function(x){\n"
-    '      return \'<tr><td class="name" title="\'+esc(x.rel||x.path)+\'">\'+esc(x.name)+\'</td><td class="num mut">\'+fm'
-    't(x.size)+\'</td><td class="mut" style="word-break:break-all">\'+esc(x.rel||x.path)+\'</td></tr>\'}).join(\'\')||\'<t'
+    '      return \'<tr><td class="name" title="\'+esc(x.rel||x'
+    '.path)+\'">\'+esc(x.name)+\'</td><td class="num mut">\'+fm'
+    't(x.size)+\'</td><td class="mut" style="word-break:break-a'
+    'll">\'+esc(x.rel||x.path)+\'</td></tr>\'}).join(\'\')||\'<t'
     'r><td colspan="3" class="mut">—</td></tr>\';\n'
     '    // 归档目录（可清理）\n'
     "    document.getElementById('dashcards').innerHTML=cardsHTML(d.by_cat);\n"
     "    document.getElementById('dashbig').innerHTML=d.big.map(function(x,i){\n"
-    '      return \'<tr><td><input type="checkbox" class="big-cb" data-i="\'+i+\'"></td><td class="name" title="\'+esc('
-    'x.rel)+\'">\'+esc(x.name)+\'</td><td><span class="tag t-\'+x.cat+\'">\'+esc(T(\'cat.\'+x.cat))+\'</span></td><td>\'+lvBa'
-    'dge(x)+\'</td><td class="num mut">\'+fmt(x.size)+\'</td><td class="mut">\'+fmtTime(x.mtime)+\'</td><td><button data'
+    '      return \'<tr><td><input type="checkbox" class="big-'
+    'cb" data-i="\'+i+\'"></td><td class="name" title="\'+esc('
+    'x.rel)+\'">\'+esc(x.name)+\'</td><td><span class="tag t-\'+x'
+    '.cat+\'">\'+esc(T(\'cat.\'+x.cat))+\'</span></td><td>\'+lvBa'
+    'dge(x)+\'</td><td class="num mut">\'+fmt(x.size)+\'</td><'
+    'td class="mut">\'+fmtTime(x.mtime)+\'</td><td><button data'
     '-d="\'+esc(x.path)+\'">\'+esc(T(\'v2.detail\'))+\'</button></td></tr>\'}).join(\'\');\n'
     "    document.getElementById('dashrisk').innerHTML=d.risk.map(function(x,i){\n"
-    '      return \'<tr><td><input type="checkbox" class="risk-cb" data-i="\'+i+\'"></td><td class="name" title="\'+esc'
-    '(x.rel)+\'">\'+esc(x.name)+\'</td><td>\'+lvBadge(x)+\'</td><td class="num mut">\'+fmt(x.size)+\'</td><td class="mut" '
+    '      return \'<tr><td><input type="checkbox" class="risk'
+    '-cb" data-i="\'+i+\'"></td><td class="name" title="\'+esc'
+    '(x.rel)+\'">\'+esc(x.name)+\'</td><td>\'+lvBadge(x)+\'</td'
+    '><td class="num mut">\'+fmt(x.size)+\'</td><td class="mut" '
     'style="word-break:break-all">\'+esc(x.rel)+\'</td></tr>\'}).join(\'\');\n'
     "    document.getElementById('dashdups').innerHTML=d.dups.map(function(g,gi){\n"
-    '      return \'<div class="dupgrp"><b>\'+esc(T(\'v2.dash_dups\'))+\' · \'+g.length+\' × \'+fmt(g[0].size)+\'</b>\'+g.map'
+    '      return \'<div class="dupgrp"><b>\'+esc(T(\'v2.dash_dup'
+    's\'))+\' · \'+g.length+\' × \'+fmt(g[0].size)+\'</b>\'+g.map'
     '(function(x,i){\n'
-    '        return \'<label><input type="checkbox" class="dup-cb" data-g="\'+gi+\'" data-i="\'+i+\'"\'+(i?\' checked\':\'\')'
-    '+\'> \'+esc(x.name)+\' <span class="mut">\'+esc(x.rel)+\'</span></label>\'}).join(\'\')+\'</div>\'}).join(\'\')||\'<div cla'
+    '        return \'<label><input type="checkbox" class="dup-cb'
+    '" data-g="\'+gi+\'" data-i="\'+i+\'"\'+(i?\' checked\':\'\')'
+    '+\'> \'+esc(x.name)+\' <span class="mut">\'+esc(x.rel)+\'</sp'
+    'an></label>\'}).join(\'\')+\'</div>\'}).join(\'\')||\'<div cla'
     'ss="hint">—</div>\';\n'
     "    document.getElementById('dashstat').textContent+=' · '+T('v2.dash_dup_waste')+' '+fmt(d.dup_waste);\n"
     "    api('/api/trash/list',function(t){\n"
@@ -377,7 +397,8 @@ JS_V2 = (
     "      var order=['scan','export','apply','trash','restore','purge','search','star','tag'];\n"
     '      var ev=s.events||{};\n'
     "      document.getElementById('dashstats').innerHTML=order.filter(function(k){return ev[k]}).map(function(k){\n"
-    '        return \'<div class="card"><div class="k">\'+esc(T(\'v2.ev_\'+k))+\'</div><div class="v">\'+ev[k]+\'</div></d'
+    '        return \'<div class="card"><div class="k">\'+esc(T'
+    '(\'v2.ev_\'+k))+\'</div><div class="v">\'+ev[k]+\'</div></d'
     "iv>'\n"
     '      }).join(\'\')||\'<div class="hint">—</div>\';\n'
     '    });\n'
@@ -431,11 +452,15 @@ JS_V2 = (
     '    TRASH=d.items||[];\n'
     '    var sel=new Set();\n'
     "    document.getElementById('trashlist').innerHTML=TRASH.map(function(t,i){\n"
-    '      return \'<div class="trashitem"><div class="tt"><input type="checkbox" class="tr-cb" data-i="\'+i+\'"> \'+es'
-    'c(t.id)+\' <span class="tm">\'+esc(t.time)+\' · \'+t.files.length+\' 个 · \'+fmt(t.files.reduce(function(a,x){return '
+    '      return \'<div class="trashitem"><div class="tt"><in'
+    'put type="checkbox" class="tr-cb" data-i="\'+i+\'"> \'+es'
+    'c(t.id)+\' <span class="tm">\'+esc(t.time)+\' · \'+t.files'
+    '.length+\' 个 · \'+fmt(t.files.reduce(function(a,x){return '
     "a+x.size},0))+'</span></div>'+\n"
-    '        t.files.map(function(x){return \'<label>· \'+esc(x.name)+\' <span class="tm">← \'+esc(x.orig)+\'</span></la'
-    'bel>\'}).join(\'\')+\'</div>\'}).join(\'\')||\'<div class="empty" data-i18n="v2.trash_empty">\'+esc(T(\'v2.trash_empty\')'
+    '        t.files.map(function(x){return \'<label>· \'+esc('
+    'x.name)+\' <span class="tm">← \'+esc(x.orig)+\'</span></la'
+    'bel>\'}).join(\'\')+\'</div>\'}).join(\'\')||\'<div class="e'
+    'mpty" data-i18n="v2.trash_empty">\'+esc(T(\'v2.trash_empty\')'
     ")+'</div>';\n"
     "    document.getElementById('trashstat').textContent=TRASH.length+' 组';\n"
     "    document.getElementById('trashrestore').disabled=true;\n"
@@ -497,7 +522,8 @@ JS_V2 = (
     'function highlight(s){\n'
     "  var out=esc(s||'');\n"
     '  CQUERY.split(/\\s+/).filter(Boolean).forEach(function(t){\n'
-    "    try{out=out.replace(new RegExp('('+t.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&')+')','gi'),'<mark>$1</mark>')}ca"
+    "    try{out=out.replace(new RegExp('('+t.replace(/[.*+?^$"
+    "{}()|[\\]\\\\]/g,'\\\\$&')+')','gi'),'<mark>$1</mark>')}ca"
     'tch(e){}\n'
     '  });\n'
     '  return out;\n'
@@ -512,8 +538,10 @@ JS_V2 = (
     '      \'<td><span class="tag \'+cls+\'">\'+esc(T(\'v2.src_\'+x.source))+\'</span></td>\'+\n'
     '      \'<td><span class="tag t-\'+esc(x.cat)+\'">\'+esc(T(\'cat.\'+x.cat))+\'</span></td>\'+\n'
     '      \'<td class="num">\'+fmt(x.size)+\'</td><td class="mut">\'+fmtTime(x.mtime)+\'</td>\'+\n'
-    '      \'<td class="act"><button data-cd="\'+esc(x.path)+\'">\'+esc(T(\'v2.detail\'))+\'</button><button data-co="\'+es'
-    'c(x.path)+\'">\'+esc(T(\'v2.open_one\'))+\'</button><button data-cr="\'+esc(x.path)+\'">\'+esc(T(\'v2.locate\'))+\'</butt'
+    '      \'<td class="act"><button data-cd="\'+esc(x.path)+\'"'
+    '>\'+esc(T(\'v2.detail\'))+\'</button><button data-co="\'+es'
+    'c(x.path)+\'">\'+esc(T(\'v2.open_one\'))+\'</button><button '
+    'data-cr="\'+esc(x.path)+\'">\'+esc(T(\'v2.locate\'))+\'</butt'
     "on></td></tr>';\n"
     "  }).join('');\n"
     '}\n'
@@ -585,7 +613,8 @@ JS_V2 = (
     "y='none';addrow.style.display='none';pwd2.value='';pwd2.style.display='none'}\n"
     '  var items=(VAULT&&VAULT.items)||[];\n'
     "  document.getElementById('vlist').innerHTML=items.map(function(x,i){\n"
-    '    return \'<tr><td class="mut">\'+esc(x.added)+\'</td><td class="name" title="\'+esc(x.origin||\'\')+\'">\'+esc(x.na'
+    '    return \'<tr><td class="mut">\'+esc(x.added)+\'</td><td'
+    ' class="name" title="\'+esc(x.origin||\'\')+\'">\'+esc(x.na'
     'me)+\'</td><td class="mut num">\'+fmt(x.size)+\'</td><td>\'+\n'
     '      \'<button data-vo="\'+i+\'">\'+esc(T(\'v2.vault_open\'))+\'</button> \'+\n'
     '      \'<button data-ve="\'+i+\'">\'+esc(T(\'v2.vault_export\'))+\'</button> \'+\n'
@@ -701,14 +730,17 @@ JS_V2 = (
     '+\'">\'+esc(T(\'v2.inv_dup\'))+\'</span>\':\'\';\n'
     "    var stOpts=[['pending','v2.inv_st_pending'],['submitted','v2.inv_st_submitted'],\n"
     "      ['reimbursed','v2.inv_st_reimbursed'],['excluded','v2.inv_st_excluded']].map(function(p){\n"
-    '      return \'<option value="\'+p[0]+\'"\'+(x.status===p[0]?\' selected\':\'\')+\'>\'+esc(T(p[1]))+\'</option>\';\n'
+    '      return \'<option value="\'+p[0]+\'"\'+(x.status===p['
+    '0]?\' selected\':\'\')+\'>\'+esc(T(p[1]))+\'</option>\';\n'
     "    }).join('');\n"
     "    var dt=x.doc_type||'other',bf=x.biz_fields||{};\n"
     "    var dtLabel=T(DOC_TYPE_KEYS[dt]||'v2.dt_other');\n"
     "    var party=x.seller||bf.party||'',bno=x.biz_number||x.number||'';\n"
     '    var undone=x.undone?\' <span class="tag t-videos">\'+esc(T(\'v2.inv_undone\'))+\'</span>\':\'\';\n'
-    '    var stCell=x.undone?esc(T(\'v2.inv_undone\')):\'<select data-ivstat="\'+esc(x.path)+\'">\'+stOpts+\'</select>\';\n'
-    '    return \'<tr><td><input type="checkbox" data-ivsel="\'+esc(x.path)+\'"\'+(INVSEL.has(x.path)&&!x.undone?\' chec'
+    '    var stCell=x.undone?esc(T(\'v2.inv_undone\')):\'<select'
+    ' data-ivstat="\'+esc(x.path)+\'">\'+stOpts+\'</select>\';\n'
+    '    return \'<tr><td><input type="checkbox" data-ivsel="\''
+    '+esc(x.path)+\'"\'+(INVSEL.has(x.path)&&!x.undone?\' chec'
     "ked':'')+'></td>'+\n"
     '      \'<td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)+\'</td>\'+\n'
     '      \'<td class="num">\'+esc(amt)+\'</td>\'+\n'
@@ -719,16 +751,19 @@ JS_V2 = (
     "      '<td>'+stCell+'</td>'+\n"
     "      '<td>'+dup+undone+'</td>'+\n"
     '      \'<td class="act"><button data-il="\'+esc(x.path)+\'">\'+esc(T(\'v2.inv_located\'))+\'</button>\'+\n'
-    '        (x.undone?\'\':\'<button data-iu="\'+esc(x.path)+\'">\'+esc(T(\'v2.undo_row\'))+\'</button>\')+\'</td></tr>\';\n'
+    '        (x.undone?\'\':\'<button data-iu="\'+esc(x.path)+\'"'
+    '>\'+esc(T(\'v2.undo_row\'))+\'</button>\')+\'</td></tr>\';\n'
     "  }).join('');\n"
     '  var parts=[];\n'
     '  (led.by_month||[]).slice(0,6).forEach(function(m){\n'
-    '    parts.push(\'<div class="card"><div class="k">\'+esc(m.month)+\'</div><div class="v">\'+esc(invMoney(m.amount)'
+    '    parts.push(\'<div class="card"><div class="k">\'+esc('
+    'm.month)+\'</div><div class="v">\'+esc(invMoney(m.amount)'
     ')+\n'
     '      \'</div><div class="s">\'+esc(T(\'v2.inv_fcount\',{n:m.count}))+\'</div></div>\');\n'
     '  });\n'
     '  (led.by_seller||[]).slice(0,6).forEach(function(s){\n'
-    '    parts.push(\'<div class="card"><div class="k" title="\'+esc(s.seller)+\'">\'+esc(s.seller)+\'</div><div class="'
+    '    parts.push(\'<div class="card"><div class="k" title='
+    '"\'+esc(s.seller)+\'">\'+esc(s.seller)+\'</div><div class="'
     'v">\'+esc(invMoney(s.amount))+\n'
     '      \'</div><div class="s">\'+esc(T(\'v2.inv_fcount\',{n:s.count}))+\'</div></div>\');\n'
     '  });\n'
@@ -849,7 +884,7 @@ JS_V2 += (
     'n.style.cssText="margin:18px 0;font-size:12px;opacity:.7;text-align:center";'
     'n.textContent=LANG==="en"?'
     '"Fully local: searches and favorites are never recorded or transmitted.":'
-    '"\u5b8c\u5168\u672c\u5730\u8fd0\u884c\uff1a\u641c\u7d22\u4e0e\u6536\u85cf\u884c\u4e3a\u4e0d\u88ab\u8bb0\u5f55\u6216\u4e0a\u4f20\u3002";'
+    '"完全本地运行：搜索与收藏行为不被记录或上传。";'
     'var t=document.getElementById("toast");'
     'if(t&&t.parentNode)t.parentNode.insertBefore(n,t);})();'
 )
