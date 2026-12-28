@@ -134,10 +134,9 @@ class TestNoOverwrite(unittest.TestCase):
             self.assertTrue(os.path.isfile(keeper))
             self.assertFalse(os.path.exists(res["path"]))
 
-    def test_run_cmd_rejects_invalid_args(self):
-        self.assertEqual(m._run_cmd("echo hi"), "")
-        self.assertEqual(m._run_cmd(["echo", "a\x00b"]), "")
-        self.assertEqual(m._run_cmd([]), "")
+    def test_ocr_has_no_subprocess_runner(self):
+        self.assertFalse(hasattr(m, "_run_cmd"))
+        self.assertFalse(hasattr(m, "WIN_OCR_PS"))
 
     def test_html_template_extracted(self):
         self.assertIn("<!DOCTYPE html>", m.HTML)

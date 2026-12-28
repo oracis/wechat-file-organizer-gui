@@ -483,7 +483,7 @@ class TestShareApi(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(d["ok"], d)
         self.assertTrue(os.path.isdir(m.SHARE_DIR), "应创建分享目录")
-        self.assertTrue(self.sb.opened or self.sb.popen_calls)
+        self.assertTrue(self.sb.opened or self.sb.system_open_calls)
 
     def test_api_share_list_and_delete(self):
         st, d = self.sb.api("/api/share/zip",

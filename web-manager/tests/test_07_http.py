@@ -136,7 +136,7 @@ class TestFilesAndConfig(HttpCase):
 
         st, data = self.sb.api("/api/reveal", {"path": p})
         self.assertTrue(data["ok"])
-        self.assertEqual(len(self.sb.popen_calls), 1)
+        self.assertEqual(self.sb.system_open_calls, [(p, False), (p, True)])
 
         st, data = self.sb.api("/api/reveal", {"path": os.path.join(self.sb.tmp, "gone")})
         self.assertFalse(data["ok"])

@@ -22,7 +22,6 @@ import zipfile
 import ctypes
 import threading
 import webbrowser
-import subprocess
 import time
 import secrets
 import mimetypes
@@ -728,42 +727,8 @@ _OCR_ENGINE = None
 _OCR_LOCK = threading.Lock()
 _OCR_LAST_ERR = ""
 
-# Windows 内置 OCR（零安装）：PowerShell 调用 Windows.Media.Ocr，输出识别文本。
-WIN_OCR_PS = r'''param([string]$ImagePath)
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-function Wait-Op($op, [type]$ResultType) {
-  $m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Count -eq 1
-  } | Select-Object -First 1
-  if ($null -eq $m) { throw 'AsTask generic method not found' }
-  $g = $m.MakeGenericMethod($ResultType)
-  $task = $g.Invoke($null, @($op))
-  $task.GetAwaiter().GetResult()
-}
-$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
-$file = Wait-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImagePath)) ([Windows.Storage.StorageFile])
-$stream = Wait-Op ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Wait-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bmp = Wait-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = $null
-foreach ($l in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) {
-  if ($l.LanguageTag -like 'zh*') {
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($l)
-    if ($null -ne $engine) { break }
-  }
-}
-if ($null -eq $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
-if ($null -eq $engine) { throw 'No OCR language available' }
-$result = Wait-Op ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$result.Text
-'''
+# OCR 全部走进程内原生接口：Windows.Media.Ocr (WinRT COM) 或 libtesseract C API，
+# 不调用 PowerShell、tesseract.exe 或任何外部进程，避免子进程注入与污点传播面。
 
 
 def _find_tesseract():
@@ -792,72 +757,362 @@ def ocr_engine():
         return _OCR_ENGINE
 
 
-def _run_cmd(args, timeout=90):
-    """静默运行外部命令并取 stdout（UTF-8 优先，GBK 回退）。失败返回空串。
+class _WinRTCom:
+    """WinRT COM 最小封装（纯 ctypes，不启动外部进程）。"""
 
-    仅接受显式字符串参数列表，shell=False，拒绝空字节与控制字符。
-    """
-    global _OCR_LAST_ERR
-    if (not isinstance(args, (list, tuple)) or not args
-            or not all(isinstance(a, str) and a and "\x00" not in a
-                       and not any(ord(c) < 32 for c in a) for a in args)):
-        _OCR_LAST_ERR = "invalid command arguments"
-        return ""
-    try:
-        kw = {}
-        if os.name == "nt":
-            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        p = subprocess.run(list(args), capture_output=True, timeout=timeout,
-                           shell=False, **kw)
-        raw = p.stdout or b""
-        out = raw.decode("utf-8", "replace").strip()
-        if "\ufffd" in out:
-            out = raw.decode("gbk", "replace").strip()
-        if p.returncode == 0:
+    class GUID(ctypes.Structure):
+        _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16),
+                    ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def bind(cls):
+        combase = ctypes.CDLL("combase.dll")
+        ole32 = ctypes.CDLL("ole32.dll")
+        shcore = ctypes.CDLL("ShCore.dll")
+        combase.WindowsCreateString.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        combase.WindowsCreateString.restype = ctypes.c_long
+        combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
+        combase.WindowsGetStringRawBuffer.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        combase.WindowsGetStringRawBuffer.restype = ctypes.c_void_p
+        combase.RoGetActivationFactory.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(cls.GUID), ctypes.POINTER(ctypes.c_void_p)]
+        combase.RoGetActivationFactory.restype = ctypes.c_long
+        ole32.CLSIDFromString.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(cls.GUID)]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        shcore.CreateRandomAccessStreamOnFile.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(cls.GUID),
+            ctypes.POINTER(ctypes.c_void_p)]
+        shcore.CreateRandomAccessStreamOnFile.restype = ctypes.c_long
+        return combase, ole32, shcore
+
+    @classmethod
+    def guid(cls, ole32, text):
+        g = cls.GUID()
+        if ole32.CLSIDFromString(text, ctypes.byref(g)) != 0:
+            raise ValueError("invalid GUID")
+        return g
+
+    @classmethod
+    def hstr(cls, combase, text):
+        h = ctypes.c_void_p()
+        hr = combase.WindowsCreateString(text, len(text), ctypes.byref(h))
+        if hr != 0:
+            raise OSError("WindowsCreateString failed: %s" % hex(hr & 0xffffffff))
+        return h
+
+    @classmethod
+    def hstr_text(cls, combase, handle):
+        length = ctypes.c_uint32()
+        buf = combase.WindowsGetStringRawBuffer(handle, ctypes.byref(length))
+        return ctypes.wstring_at(buf, length.value) if buf else ""
+
+    @classmethod
+    def factory(cls, combase, ole32, class_name, iid):
+        hs = cls.hstr(combase, class_name)
+        try:
+            gid = cls.guid(ole32, iid)
+            out = ctypes.c_void_p()
+            hr = combase.RoGetActivationFactory(
+                hs, ctypes.byref(gid), ctypes.byref(out))
+            if hr != 0:
+                raise OSError("RoGetActivationFactory failed: %s" % hex(hr & 0xffffffff))
             return out
-        _OCR_LAST_ERR = (p.stderr or b"").decode("utf-8", "replace")[:400]
+        finally:
+            combase.WindowsDeleteString(hs)
+
+    @classmethod
+    def vcall(cls, obj, slot, restype, *argtypes):
+        vt = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vt[slot])
+
+    @classmethod
+    def qi(cls, ole32, obj, iid):
+        gid = cls.guid(ole32, iid)
+        out = ctypes.c_void_p()
+        hr = cls.vcall(obj, 0, ctypes.c_long,
+                       ctypes.POINTER(cls.GUID), ctypes.POINTER(ctypes.c_void_p))(
+                           obj, ctypes.byref(gid), ctypes.byref(out))
+        if hr != 0:
+            raise OSError("QueryInterface failed: %s" % hex(hr & 0xffffffff))
+        return out
+
+    @classmethod
+    def release(cls, obj):
+        if obj and obj.value:
+            cls.vcall(obj, 2, ctypes.c_uint32)(obj)
+
+    @classmethod
+    def wait_async(cls, ole32, op):
+        ai = cls.qi(ole32, op, "{00000036-0000-0000-C000-000000000046}")
+        try:
+            status = ctypes.c_uint32()
+            for _ in range(1500):
+                hr = cls.vcall(ai, 7, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32))(
+                    ai, ctypes.byref(status))
+                if hr != 0:
+                    raise OSError("IAsyncInfo.Status failed: %s" % hex(hr & 0xffffffff))
+                if status.value != 0:
+                    break
+                time.sleep(0.01)
+            if status.value != 1:
+                raise OSError("WinRT async operation did not complete")
+        finally:
+            cls.release(ai)
+        result = ctypes.c_void_p()
+        hr = cls.vcall(op, 8, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+            op, ctypes.byref(result))
+        cls.release(op)
+        if hr != 0:
+            raise OSError("IAsyncOperation.GetResults failed: %s" % hex(hr & 0xffffffff))
+        return result
+
+
+def _win_ocr_inproc(path):
+    """Windows 内置 OCR：ctypes 直调 Windows.Media.Ocr，零子进程、零临时脚本。"""
+    global _OCR_LAST_ERR
+    combase = ole32 = shcore = None
+    ptrs = []
+    try:
+        combase, ole32, shcore = _WinRTCom.bind()
+        ole32.CoInitializeEx(None, 0)  # 已初始化时返回 S_FALSE/RPC_E_CHANGED_MODE，不阻断
+        ocr_st = _WinRTCom.factory(
+            combase, ole32, "Windows.Media.Ocr.OcrEngine",
+            "{5BFFA85A-3384-3540-9940-699120D428A8}")
+        ptrs.append(ocr_st)
+        max_dim = ctypes.c_uint32()
+        hr = _WinRTCom.vcall(ocr_st, 6, ctypes.c_long,
+                             ctypes.POINTER(ctypes.c_uint32))(
+                                 ocr_st, ctypes.byref(max_dim))
+        if hr != 0:
+            raise OSError("MaxImageDimension failed")
+
+        # 优先中文识别包（与旧版行为一致）；无中文包时回退用户配置文件语言
+        engine = ctypes.c_void_p()
+        lang_st = _WinRTCom.factory(
+            combase, ole32, "Windows.Globalization.Language",
+            "{9B0252AC-0C27-44F8-B792-9793FB66C63E}")
+        ptrs.append(lang_st)
+        hs = _WinRTCom.hstr(combase, "zh-CN")
+        lang_obj = ctypes.c_void_p()
+        hr = _WinRTCom.vcall(lang_st, 6, ctypes.c_long, ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p))(
+                                 lang_st, hs, ctypes.byref(lang_obj))
+        combase.WindowsDeleteString(hs)
+        if hr == 0 and lang_obj.value:
+            ptrs.append(lang_obj)
+            supported = ctypes.c_int()
+            if (_WinRTCom.vcall(ocr_st, 8, ctypes.c_long, ctypes.c_void_p,
+                                ctypes.POINTER(ctypes.c_int))(
+                                    ocr_st, lang_obj,
+                                    ctypes.byref(supported)) == 0
+                    and supported.value):
+                _WinRTCom.vcall(ocr_st, 9, ctypes.c_long, ctypes.c_void_p,
+                                ctypes.POINTER(ctypes.c_void_p))(
+                                    ocr_st, lang_obj, ctypes.byref(engine))
+        if not engine.value:
+            _WinRTCom.vcall(ocr_st, 10, ctypes.c_long,
+                            ctypes.POINTER(ctypes.c_void_p))(
+                                ocr_st, ctypes.byref(engine))
+        if not engine.value:
+            raise OSError("no OCR language available")
+        ptrs.append(engine)
+
+        stream = ctypes.c_void_p()
+        hr = shcore.CreateRandomAccessStreamOnFile(
+            os.path.abspath(path), 0,
+            ctypes.byref(_WinRTCom.guid(
+                ole32, "{905A0FE1-BC53-11DF-8C49-001E4FC686DA}")),
+            ctypes.byref(stream))
+        if hr != 0:
+            raise OSError("CreateRandomAccessStreamOnFile failed")
+        ptrs.append(stream)
+        dec_st = _WinRTCom.factory(
+            combase, ole32, "Windows.Graphics.Imaging.BitmapDecoder",
+            "{438CCB26-BCEF-4E95-BAD6-23A822E58D01}")
+        ptrs.append(dec_st)
+        op = ctypes.c_void_p()
+        hr = _WinRTCom.vcall(dec_st, 14, ctypes.c_long, ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p))(
+                                 dec_st, stream, ctypes.byref(op))
+        if hr != 0:
+            raise OSError("BitmapDecoder.CreateAsync failed")
+        decoder = _WinRTCom.wait_async(ole32, op)
+        ptrs.append(decoder)
+        frame = _WinRTCom.qi(
+            ole32, decoder, "{72A49A1C-8081-438D-91BC-94ECFC8185C6}")
+        ptrs.append(frame)
+        width, height = ctypes.c_uint32(), ctypes.c_uint32()
+        _WinRTCom.vcall(frame, 12, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32))(
+            frame, ctypes.byref(width))
+        _WinRTCom.vcall(frame, 13, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32))(
+            frame, ctypes.byref(height))
+        if max_dim.value and (width.value > max_dim.value or height.value > max_dim.value):
+            raise OSError("image exceeds MaxImageDimension")
+        sb_frame = _WinRTCom.qi(
+            ole32, decoder, "{FE287C9A-420C-4963-87AD-691436E08383}")
+        ptrs.append(sb_frame)
+        op = ctypes.c_void_p()
+        hr = _WinRTCom.vcall(sb_frame, 6, ctypes.c_long,
+                             ctypes.POINTER(ctypes.c_void_p))(
+                                 sb_frame, ctypes.byref(op))
+        if hr != 0:
+            raise OSError("GetSoftwareBitmapAsync failed")
+        bitmap = _WinRTCom.wait_async(ole32, op)
+        ptrs.append(bitmap)
+        op = ctypes.c_void_p()
+        hr = _WinRTCom.vcall(engine, 6, ctypes.c_long, ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p))(
+                                 engine, bitmap, ctypes.byref(op))
+        if hr != 0:
+            raise OSError("RecognizeAsync failed")
+        result = _WinRTCom.wait_async(ole32, op)
+        ptrs.append(result)
+        lines = ctypes.c_void_p()
+        _WinRTCom.vcall(result, 6, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+            result, ctypes.byref(lines))
+        if not lines.value:
+            return ""
+        ptrs.append(lines)
+        count = ctypes.c_uint32()
+        _WinRTCom.vcall(lines, 7, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32))(
+            lines, ctypes.byref(count))
+        texts = []
+        for i in range(count.value):
+            line = ctypes.c_void_p()
+            if _WinRTCom.vcall(lines, 6, ctypes.c_long, ctypes.c_uint32,
+                               ctypes.POINTER(ctypes.c_void_p))(
+                                   lines, i, ctypes.byref(line)) != 0:
+                continue
+            ptrs.append(line)
+            handle = ctypes.c_void_p()
+            if _WinRTCom.vcall(line, 7, ctypes.c_long,
+                               ctypes.POINTER(ctypes.c_void_p))(
+                                   line, ctypes.byref(handle)) == 0 and handle.value:
+                texts.append(_WinRTCom.hstr_text(combase, handle))
+                combase.WindowsDeleteString(handle)
+        _OCR_LAST_ERR = ""
+        return "\n".join(texts).strip()
+    except Exception as e:
+        _OCR_LAST_ERR = str(e)[:400]
         return ""
+    finally:
+        for p in reversed(ptrs):
+            _WinRTCom.release(p)
+
+
+def _tesseract_inproc(path, exe=""):
+    """通过 ctypes 调用 libtesseract / leptonica C API 识别图片，不启动子进程。"""
+    global _OCR_LAST_ERR
+    if os.name == "nt":
+        leptonica = ("liblept-5.dll", "liblept-4.dll", "liblept.dll")
+        tesseract = ("tesseract.dll", "libtesseract-5.dll", "libtesseract.dll")
+    elif sys.platform == "darwin":
+        leptonica = ("liblept.dylib", "liblept.5.dylib")
+        tesseract = ("libtesseract.dylib", "libtesseract.5.dylib")
+    else:
+        leptonica = ("liblept.so.5", "liblept.so.4", "liblept.so")
+        tesseract = ("libtesseract.so.5", "libtesseract.so.4", "libtesseract.so")
+    extra_dirs = []
+    if exe and os.path.isfile(exe):
+        extra_dirs = [os.path.dirname(exe),
+                      os.path.join(os.path.dirname(exe), "DLLs")]
+    candidates = []
+    for d in extra_dirs:
+        candidates.extend(os.path.join(d, n) for n in leptonica)
+    candidates.extend(leptonica)
+    try:
+        lept = None
+        for name in candidates:
+            try:
+                lept = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        if lept is None:
+            raise OSError("leptonica library not available")
+        lept.pixRead.argtypes = [ctypes.c_char_p]
+        lept.pixRead.restype = ctypes.c_void_p
+        lept.pixDestroy.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+        candidates = []
+        for d in extra_dirs:
+            candidates.extend(os.path.join(d, n) for n in tesseract)
+        candidates.extend(tesseract)
+        tess = None
+        for name in candidates:
+            try:
+                tess = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        if tess is None:
+            raise OSError("libtesseract not available")
+        tess.TessBaseAPICreate.restype = ctypes.c_void_p
+        tess.TessBaseAPIInit3.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        tess.TessBaseAPIInit3.restype = ctypes.c_int
+        tess.TessBaseAPISetImage2.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        tess.TessBaseAPIGetUTF8Text.argtypes = [ctypes.c_void_p]
+        tess.TessBaseAPIGetUTF8Text.restype = ctypes.c_void_p
+        tess.TessDeleteText.argtypes = [ctypes.c_void_p]
+        tess.TessBaseAPIEnd.argtypes = [ctypes.c_void_p]
+        tess.TessBaseAPIDelete.argtypes = [ctypes.c_void_p]
+        prefix = os.environ.get("TESSDATA_PREFIX") or ""
+        if not prefix and exe:
+            guess = os.path.join(os.path.dirname(exe), "tessdata")
+            if os.path.isdir(guess):
+                prefix = guess
+        prefix_b = os.fsencode(prefix) if prefix else None
+        pix = lept.pixRead(os.fsencode(os.path.abspath(path)))
+        if not pix:
+            raise OSError("leptonica cannot read image")
+        api = tess.TessBaseAPICreate()
+        text_ptr = None
+        try:
+            for lang in ("chi_sim+eng", "eng"):
+                if tess.TessBaseAPIInit3(api, prefix_b, lang.encode("ascii")) != 0:
+                    continue
+                tess.TessBaseAPISetImage2(api, pix)
+                text_ptr = tess.TessBaseAPIGetUTF8Text(api)
+                if text_ptr:
+                    out = ctypes.string_at(text_ptr).decode("utf-8", "replace").strip()
+                    if out:
+                        _OCR_LAST_ERR = ""
+                        return out
+                tess.TessBaseAPIEnd(api)
+            raise OSError("no usable tesseract language pack")
+        finally:
+            if text_ptr:
+                tess.TessDeleteText(text_ptr)
+            tess.TessBaseAPIDelete(api)
+            pix_ref = ctypes.c_void_p(pix)
+            lept.pixDestroy(ctypes.byref(pix_ref))
     except Exception as e:
         _OCR_LAST_ERR = str(e)[:400]
         return ""
 
 
 def ocr_image(path):
-    """图片文字识别：优先 Tesseract（若安装），否则 Windows 内置 OCR。"""
+    """图片文字识别：优先 Tesseract C API（若装库），否则 Windows 内置 OCR。
+
+    全部进程内调用系统/本地原生接口，不启动任何外部进程。
+    """
+    global _OCR_LAST_ERR
+    if (not isinstance(path, str) or not path or "\x00" in path
+            or not os.path.isfile(path)):
+        _OCR_LAST_ERR = "invalid image path"
+        return ""
     kind, exe = ocr_engine()
     if kind == "tesseract":
-        for langs in ("chi_sim+eng", "eng"):
-            text = _run_cmd([exe, path, "stdout", "-l", langs])
-            if text:
-                return text
-        return ""
-    # 每次调用使用独立 0700 私有目录 + O_EXCL 独占创建脚本，绝不复用/覆盖公共临时文件
-    script_dir = script = None
-    try:
-        script_dir = tempfile.mkdtemp(prefix="wdm_ocr_")
-        script = os.path.join(script_dir, "wdm_win_ocr.ps1")
-        fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="ascii", newline="\n") as f:
-            f.write(WIN_OCR_PS)
-        ps = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows",
-                          "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-        if not os.path.isfile(ps):
-            return ""
-        return _run_cmd([ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
-                         "-File", script, "-ImagePath", path])
-    except Exception:
-        return ""
-    finally:
-        for p in (script, script_dir):
-            try:
-                if not p or not os.path.exists(p):
-                    continue
-                if os.path.isfile(p):
-                    os.remove(p)
-                elif os.path.isdir(p) and not os.listdir(p):
-                    os.rmdir(p)
-            except OSError:
-                pass
+        text = _tesseract_inproc(path, exe=exe)
+        if text:
+            return text
+    if os.name == "nt":
+        return _win_ocr_inproc(path)
+    return ""
 
 
 def _decode_bytes(raw):
@@ -2845,18 +3100,128 @@ _EXECUTABLE_EXTS = frozenset(
     (".exe", ".bat", ".cmd", ".com", ".ps1", ".scr", ".msi", ".vbs", ".js", ".jar"))
 
 
-def _launch_external(cmd):
-    """以显式参数列表 + shell=False 启动系统查看器，不使用 Popen。"""
-    if (not isinstance(cmd, (list, tuple)) or not cmd
-            or not all(isinstance(x, str) and x and "\x00" not in x for x in cmd)):
-        return False
+def _win_shell_execute(path):
+    """Windows：ShellExecuteW("open") 打开文件或目录，系统 API，不启动子进程。"""
     try:
-        subprocess.run(list(cmd), shell=False, capture_output=True, timeout=8)
-    except subprocess.TimeoutExpired:
-        pass  # xdg-open 等桌面命令可能等待图形会话，超时不视为失败
+        shell32 = ctypes.WinDLL("shell32.dll")
+        shell32.ShellExecuteW.argtypes = [
+            wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+            wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int]
+        shell32.ShellExecuteW.restype = wintypes.HINSTANCE
+        return int(shell32.ShellExecuteW(None, "open", os.path.abspath(path),
+                                         None, None, 1) or 0) > 32
     except Exception:
         return False
-    return True
+
+
+def _win_reveal(path):
+    """Windows：SHOpenFolderAndSelectItems 在资源管理器中选中目标文件。"""
+    try:
+        ole32 = ctypes.WinDLL("ole32.dll")
+        shell32 = ctypes.WinDLL("shell32.dll")
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.SHOpenFolderAndSelectItems.argtypes = [
+            ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+        owned = ole32.CoInitializeEx(None, 0) == 0
+        pidl = None
+        try:
+            pidl = shell32.ILCreateFromPathW(os.path.abspath(path))
+            if not pidl:
+                return False
+            return shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0) == 0
+        finally:
+            if pidl:
+                ole32.CoTaskMemFree(pidl)
+            if owned:
+                ole32.CoUninitialize()
+    except Exception:
+        return False
+
+
+def _mac_nsworkspace(path, reveal=False):
+    """macOS：NSWorkspace.openURL: / selectFile:inFileViewerRootedAtPath:。"""
+    try:
+        ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_getUid.argtypes = [ctypes.c_char_p]
+        objc.sel_getUid.restype = ctypes.c_void_p
+
+        def msg(obj, sel_name, args=(), argtypes=(), restype=ctypes.c_void_p):
+            fn = objc.objc_msgSend
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + list(argtypes)
+            fn.restype = restype
+            return fn(obj, objc.sel_getUid(sel_name), *args)
+
+        nsstr = objc.objc_getClass(b"NSString")
+        nsurl = objc.objc_getClass(b"NSURL")
+        ws = msg(objc.objc_getClass(b"NSWorkspace"), b"sharedWorkspace")
+        if not (nsstr and nsurl and ws):
+            return False
+
+        def to_nsstr(s):
+            return msg(nsstr, b"stringWithUTF8String:",
+                       (s.encode("utf-8"),), (ctypes.c_char_p,))
+
+        abs_path = os.path.abspath(path)
+        if reveal:
+            return bool(msg(
+                ws, b"selectFile:inFileViewerRootedAtPath:",
+                (to_nsstr(abs_path), to_nsstr("")),
+                (ctypes.c_void_p, ctypes.c_void_p), restype=ctypes.c_bool))
+        url = msg(nsurl, b"fileURLWithPath:", (to_nsstr(abs_path),),
+                  (ctypes.c_void_p,))
+        if not url:
+            return False
+        return bool(msg(ws, b"openURL:", (url,), (ctypes.c_void_p,),
+                        restype=ctypes.c_bool))
+    except Exception:
+        return False
+
+
+def _linux_gio_open(path):
+    """Linux：GIO g_app_info_launch_default_for_uri 调桌面默认程序。"""
+    try:
+        from urllib.parse import quote
+        gio = ctypes.CDLL("libgio-2.0.so.0")
+        glib = ctypes.CDLL("libglib-2.0.so.0")
+        gio.g_app_info_launch_default_for_uri.argtypes = [
+            ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        gio.g_app_info_launch_default_for_uri.restype = ctypes.c_int
+        glib.g_error_free.argtypes = [ctypes.c_void_p]
+        glib.g_error_free.restype = None
+        uri = ("file://" + quote(os.path.abspath(path), safe="/")).encode("utf-8")
+        err = ctypes.c_void_p()
+        ok = gio.g_app_info_launch_default_for_uri(uri, None, ctypes.byref(err))
+        if err.value:
+            glib.g_error_free(err)
+        return bool(ok)
+    except Exception:
+        return False
+
+
+def _os_open_path(path, reveal=False):
+    """调用系统原生桌面 API 打开或定位；全程不启动外部进程、不经 shell。"""
+    p = pathguard.canonical(path)
+    if not p:
+        return False
+    try:
+        if sys.platform.startswith("win"):
+            return _win_reveal(p) if reveal else _win_shell_execute(p)
+        if sys.platform == "darwin":
+            return _mac_nsworkspace(p, reveal=reveal)
+        return _linux_gio_open(os.path.dirname(p) if reveal else p)
+    except Exception:
+        return False
 
 
 def _within_authorized_open(path):
@@ -2875,14 +3240,7 @@ def open_folder(path):
     p = pathguard.canonical(path)
     if not p or not os.path.isdir(p) or not _within_authorized_open(p):
         return False
-    if sys.platform.startswith("win"):
-        if hasattr(os, "startfile"):
-            os.startfile(p)
-            return True
-        return False
-    if sys.platform == "darwin":
-        return _launch_external(["open", p])
-    return _launch_external(["xdg-open", p])
+    return _os_open_path(p)
 
 
 def open_in_os(path):
@@ -2894,14 +3252,7 @@ def open_in_os(path):
     if os.path.splitext(path)[1].lower() in _EXECUTABLE_EXTS:
         return False
     p = pathguard.canonical(path)
-    if sys.platform.startswith("win"):
-        if hasattr(os, "startfile"):
-            os.startfile(p)
-            return True
-        return False
-    if sys.platform == "darwin":
-        return _launch_external(["open", p])
-    return _launch_external(["xdg-open", p])
+    return _os_open_path(p)
 
 
 def reveal_in_os(path):
@@ -2909,11 +3260,7 @@ def reveal_in_os(path):
     p = pathguard.canonical(path)
     if not p or not _within_authorized_open(p):
         return False
-    if sys.platform.startswith("win"):
-        return _launch_external(["explorer", "/select,", p])
-    if sys.platform == "darwin":
-        return _launch_external(["open", "-R", p])
-    return _launch_external(["xdg-open", os.path.dirname(p)])
+    return _os_open_path(p, reveal=True)
 
 
 # ---------------- HTML ----------------

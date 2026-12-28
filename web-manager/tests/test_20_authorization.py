@@ -142,7 +142,7 @@ class TestExportBackupAuthorization(unittest.TestCase):
 
     @staticmethod
     def sb_open_calls(sb):
-        return sb.popen_calls
+        return sb.system_open_calls
 
 
 class TestVaultAndI18n(unittest.TestCase):

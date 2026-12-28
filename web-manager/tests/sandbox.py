@@ -6,7 +6,7 @@
 
 做法：
 1. 导入被测模块后，把所有落盘路径常量重定向到 tempfile 目录；
-2. 行为桩替换 detect_sources / to_recycle_bin / subprocess.Popen / os.startfile，
+2. 行为桩替换 detect_sources / to_recycle_bin / _os_open_path / os.startfile，
    避免探测真实微信目录、避免真的删除文件或弹出资源管理器；
 3. __exit__ 时完整还原模块状态，多个用例之间互不影响。
 """
@@ -40,46 +40,6 @@ SCAN_INIT = dict(m.SCAN)
 INDEX_INIT = dict(m.INDEX)
 
 
-class _ProcStub:
-    """subprocess.Popen 的替身，只记录调用，不真的启动进程。"""
-
-    def __init__(self, args, kwargs):
-        self.args = args
-        self.kwargs = kwargs
-        self.returncode = 0
-        self.stdout = b""
-        self.stderr = b""
-
-    def wait(self, timeout=None):
-        return 0
-
-    def poll(self):
-        return 0
-
-
-class _SubprocessShim:
-    """subprocess 模块代理：Popen 记录，其余（run/check_output...）走真实实现。"""
-
-    def __init__(self, real, calls):
-        self._real = real
-        self._calls = calls
-
-    def __getattr__(self, name):
-        return getattr(self._real, name)
-
-    def Popen(self, *args, **kwargs):
-        self._calls.append((args, kwargs))
-        return _ProcStub(args, kwargs)
-
-    def run(self, args, **kwargs):
-        # 仅桩掉系统查看器命令，其他 run（如 OCR）仍走真实实现
-        first = args[0] if isinstance(args, (list, tuple)) and args else ""
-        if first in ("open", "xdg-open", "explorer"):
-            self._calls.append(((args,), kwargs))
-            return _ProcStub((args,), kwargs)
-        return self._real.run(args, **kwargs)
-
-
 class Sandbox:
     def __enter__(self):
         self.tmp = tempfile.mkdtemp(prefix="wdm_test_")
@@ -92,7 +52,7 @@ class Sandbox:
             os.makedirs(d, exist_ok=True)
 
         self.opened = []
-        self.popen_calls = []
+        self.system_open_calls = []
         self.server = None
         self._attr_backup = {}
         self._lang_backup = i18n.get_lang()
@@ -137,8 +97,8 @@ class Sandbox:
         m.detect_sources = lambda: []
         self._recycle_backup = m.to_recycle_bin
         m.to_recycle_bin = self._fake_recycle
-        self._sub_backup = m.subprocess
-        m.subprocess = _SubprocessShim(m.subprocess, self.popen_calls)
+        self._os_open_backup = m._os_open_path
+        m._os_open_path = self._fake_os_open
         self._startfile_backup = getattr(os, "startfile", None)
         os.startfile = self._fake_startfile
 
@@ -152,6 +112,12 @@ class Sandbox:
     # ---------- 行为桩 ----------
     def _fake_startfile(self, path):
         self.opened.append(path)
+
+    def _fake_os_open(self, path, reveal=False):
+        self.system_open_calls.append((path, reveal))
+        if not reveal:
+            os.startfile(path)
+        return True
 
     def _fake_recycle(self, paths):
         ok, fails = 0, []
@@ -286,7 +252,7 @@ class Sandbox:
         finally:
             m.detect_sources = self._detect_backup
             m.to_recycle_bin = self._recycle_backup
-            m.subprocess = self._sub_backup
+            m._os_open_path = self._os_open_backup
             if self._startfile_backup is None:
                 try:
                     del os.startfile

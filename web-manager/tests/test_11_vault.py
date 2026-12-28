@@ -306,8 +306,9 @@ class TestVaultHTTP(unittest.TestCase):
             st, d = self.sb.api("/api/vault/open", {"id": fid})
             self.assertTrue(d["ok"], d)
             self.assertTrue(os.path.isfile(d["path"]))
-            cmds = [" ".join(map(str, c[0])) for c in self.sb.popen_calls]
-            self.assertTrue(any("open" in c for c in cmds), cmds)
+            self.assertTrue(any(p == d["path"] and not reveal
+                                for p, reveal in self.sb.system_open_calls),
+                            self.sb.system_open_calls)
             temp = d["path"]
             st, lk = self.sb.api("/api/vault/lock", {})
             self.assertTrue(lk["ok"])
