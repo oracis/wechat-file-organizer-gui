@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sandbox import Sandbox  # noqa: E402
@@ -44,13 +45,14 @@ class TestNarrowSourceAuthorization(unittest.TestCase):
             acc = os.path.join(broad, "wxid_a")
             os.makedirs(os.path.join(acc, "msg", "file"), exist_ok=True)
             os.makedirs(os.path.join(acc, "FileStorage", "File"), exist_ok=True)
-            roots = m.wechat_receive_roots(broad)
-            self.assertEqual(
-                sorted(roots),
-                sorted([os.path.realpath(os.path.join(acc, "msg", "file")),
-                        os.path.realpath(os.path.join(acc, "FileStorage", "File"))]))
-            self.assertNotIn(os.path.realpath(broad), m._authorized_source_roots())
-            self.assertNotIn(os.path.realpath(acc), m._authorized_source_roots())
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": broad}):
+                roots = m.wechat_receive_roots(broad)
+                self.assertEqual(
+                    sorted(roots),
+                    sorted([os.path.realpath(os.path.join(acc, "msg", "file")),
+                            os.path.realpath(os.path.join(acc, "FileStorage", "File"))]))
+                self.assertNotIn(os.path.realpath(broad), m._authorized_source_roots())
+                self.assertNotIn(os.path.realpath(acc), m._authorized_source_roots())
 
             generic = os.path.join(sb.tmp, "plain")
             os.makedirs(os.path.join(generic, "File"), exist_ok=True)
@@ -61,22 +63,23 @@ class TestNarrowSourceAuthorization(unittest.TestCase):
             sb.start_server()
             broad = os.path.join(sb.tmp, "added")
             os.makedirs(broad, exist_ok=True)
-            st, data = sb.api("/api/sources/add", {"path": broad})
-            self.assertFalse(data["ok"])
-            rec = os.path.join(broad, "wxid_b", "msg", "file")
-            os.makedirs(rec, exist_ok=True)
-            st, data = sb.api("/api/sources/add", {"path": broad})
-            self.assertTrue(data["ok"], data)
-            self.assertIn(os.path.realpath(rec), m._input_roots())
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": broad}):
+                st, data = sb.api("/api/sources/add", {"path": broad})
+                self.assertFalse(data["ok"])
+                rec = os.path.join(broad, "wxid_b", "msg", "file")
+                os.makedirs(rec, exist_ok=True)
+                st, data = sb.api("/api/sources/add", {"path": broad})
+                self.assertTrue(data["ok"], data)
+                self.assertIn(os.path.realpath(rec), m._input_roots())
+                inside = os.path.join(rec, "ok.pdf")
+                with open(inside, "wb") as f:
+                    f.write(b"OK")
+                self.assertTrue(m._guard_input(inside)[0])
             self.assertNotIn(os.path.realpath(broad), m._input_roots())
             outsider = os.path.join(broad, "unrelated.pdf")
             with open(outsider, "wb") as f:
                 f.write(b"NO")
             self.assertFalse(m._guard_input(outsider)[0])
-            inside = os.path.join(rec, "ok.pdf")
-            with open(inside, "wb") as f:
-                f.write(b"OK")
-            self.assertTrue(m._guard_input(inside)[0])
 
 
 class TestExplicitBackupAndShareRegistry(unittest.TestCase):

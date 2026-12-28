@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sandbox import Sandbox  # noqa: E402
@@ -109,19 +110,21 @@ class TestFilesAndConfig(HttpCase):
     def test_sources_add_remove(self):
         extra = os.path.join(self.sb.tmp, "extra")
         os.makedirs(extra)
-        st, bad = self.sb.api("/api/sources/add", {"path": extra})
-        self.assertFalse(bad["ok"])  # 非微信结构目录不得添加为源根
-        os.makedirs(os.path.join(extra, "wxid_acc1", "msg", "file"))
-        st, data = self.sb.api("/api/sources/add", {"path": extra})
-        self.assertTrue(data["ok"])
-        self.assertIn(os.path.abspath(extra), data["source_dirs"])
+        # 外部显式声明可信微信数据根；仍在可信根内的非接收结构目录须被拒绝
+        with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": extra}):
+            st, bad = self.sb.api("/api/sources/add", {"path": extra})
+            self.assertFalse(bad["ok"])
+            os.makedirs(os.path.join(extra, "wxid_acc1", "msg", "file"))
+            st, data = self.sb.api("/api/sources/add", {"path": extra})
+            self.assertTrue(data["ok"])
+            self.assertIn(os.path.abspath(extra), data["source_dirs"])
 
-        st, data = self.sb.api("/api/sources/add", {"path": os.path.join(self.sb.tmp, "nope")})
-        self.assertFalse(data["ok"])
+            st, data = self.sb.api("/api/sources/add", {"path": os.path.join(self.sb.tmp, "nope")})
+            self.assertFalse(data["ok"])
 
-        st, data = self.sb.api("/api/sources/remove", {"path": extra})
-        self.assertTrue(data["ok"])
-        self.assertNotIn(os.path.abspath(extra), data["source_dirs"])
+            st, data = self.sb.api("/api/sources/remove", {"path": extra})
+            self.assertTrue(data["ok"])
+            self.assertNotIn(os.path.abspath(extra), data["source_dirs"])
 
     def test_accounts_endpoint(self):
         self.sb.mkwechat("acc1", "2026-11", "a.pdf", b"A")

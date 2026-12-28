@@ -89,19 +89,20 @@ class TestScan2128Gaps(unittest.TestCase):
 
             base = tempfile.mkdtemp(prefix="wfo_rec_wxid_", dir=sb.tmp)
             try:
-                good = os.path.join(base, "wxid_a", "msg", "file")
-                os.makedirs(good, exist_ok=True)
-                self.assertIn(os.path.realpath(good), m.wechat_receive_roots(good))
-                # msg 改指外部的 junction/symlink 不得被授权
-                shutil.rmtree(os.path.dirname(good))
-                outside = tempfile.mkdtemp(prefix="wfo_out_", dir=sb.tmp)
-                try:
-                    self.assertTrue(_make_link(outside, os.path.join(base, "wxid_a", "msg")))
-                    os.makedirs(os.path.join(outside, "file"), exist_ok=True)
-                    self.assertNotIn(os.path.realpath(os.path.join(outside, "file")),
-                                     m.wechat_receive_roots(os.path.join(base, "wxid_a")))
-                finally:
-                    shutil.rmtree(outside, ignore_errors=True)
+                with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                    good = os.path.join(base, "wxid_a", "msg", "file")
+                    os.makedirs(good, exist_ok=True)
+                    self.assertIn(os.path.realpath(good), m.wechat_receive_roots(good))
+                    # msg 改指可信根内其他目录的 junction/symlink 不得被授权
+                    shutil.rmtree(os.path.dirname(good))
+                    outside = tempfile.mkdtemp(prefix="wfo_out_", dir=base)
+                    try:
+                        self.assertTrue(_make_link(outside, os.path.join(base, "wxid_a", "msg")))
+                        os.makedirs(os.path.join(outside, "file"), exist_ok=True)
+                        self.assertNotIn(os.path.realpath(os.path.join(outside, "file")),
+                                         m.wechat_receive_roots(os.path.join(base, "wxid_a")))
+                    finally:
+                        shutil.rmtree(outside, ignore_errors=True)
             finally:
                 shutil.rmtree(base, ignore_errors=True)
 

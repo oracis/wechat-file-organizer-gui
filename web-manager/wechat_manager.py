@@ -1688,54 +1688,103 @@ def _app_roots():
     return out
 
 
-_WECHAT_EVIDENCE_HINTS = ("wechat files", "weixin files", "xwechat_files",
-                          "xinwechat", "wxid_", "wechat", "weixin")
+def _client_configured_wechat_roots():
+    """只读微信客户端自身配置中声明的数据根（不执行外部命令、不联网）。"""
+    out = []
+    if os.name == "nt":
+        try:
+            import winreg
+            for sub in ("Software\\Tencent\\WeChat", "Software\\Tencent\\Weixin"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as hk:
+                        val, _ = winreg.QueryValueEx(hk, "FileSavePath")
+                    if isinstance(val, str) and val:
+                        out.append(val)
+                except OSError:
+                    continue
+        except (ImportError, ValueError):
+            pass
+    elif sys.platform == "darwin":
+        try:
+            import plistlib
+            pref = os.path.join(os.path.expanduser("~"), "Library",
+                                "Preferences", "com.tencent.xinWeChat.plist")
+            if os.path.isfile(pref):
+                with open(pref, "rb") as f:
+                    data = plistlib.load(f)
+                for key in ("FileSavePath", "WeChatFilesPath"):
+                    val = data.get(key) if isinstance(data, dict) else None
+                    if isinstance(val, str) and val:
+                        out.append(val)
+        except (OSError, ValueError, ImportError):
+            pass
+    return out
 
 
-def _has_wechat_receive_evidence(p):
-    """证明接收目录具备微信来源证据（路径/同级结构/文件名），判不准返回 False。"""
-    try:
-        ap = os.path.abspath(p)
-        if any(h in ap.lower() for h in _WECHAT_EVIDENCE_HINTS):
-            return True
-        parent = os.path.dirname(ap)
-        for base in dict.fromkeys((parent, os.path.dirname(parent))):
-            if base and os.path.isdir(base):
-                for sub in ("Image", "Video", "Voice", "Attachment",
-                            "FileStorage", "MessageTemp"):
-                    if os.path.isdir(os.path.join(base, sub)):
-                        return True
-        with os.scandir(ap) as it:
-            for idx, e in enumerate(it):
-                if idx >= 20:
-                    break
-                low = e.name.lower()
-                if low.startswith("wxid_") or low.startswith("mmexport") \
-                        or low.startswith("微信"):
-                    return True
-    except OSError:
+def _trusted_wechat_roots():
+    """独立可信的微信数据根：平台标准位置 + 客户端配置 + 外部显式声明。
+
+    绝不读取本应用的 CFG['source_dirs']（待注册路径不能自我背书），
+    也不把目录名或文件名前缀当作微信来源证明；判不准一律 fail-closed。
+    """
+    home = os.path.expanduser("~")
+    raw = []
+    env = os.environ.get("WECHAT_FILES_DIR")
+    if env:
+        raw.append(env)
+    raw.extend(_client_configured_wechat_roots())
+    raw.extend((
+        os.path.join(home, "Documents", "xwechat_files"),
+        os.path.join(home, "Documents", "WeChat Files"),
+        os.path.join(home, "Documents", "Weixin Files"),
+        os.path.join(home, "WeChat Files"),
+        os.path.join(home, "Weixin Files"),
+    ))
+    if sys.platform == "darwin":
+        container = os.path.join(home, "Library", "Containers",
+                                 "com.tencent.xinWeChat", "Data", "Documents")
+        raw.extend((os.path.join(container, "xwechat_files"),
+                    os.path.join(container, "WeChat Files")))
+    out = []
+    for p in raw:
+        if not p or not os.path.isdir(p) or os.path.islink(p):
+            continue
+        c = pathguard.canonical(p)
+        if c and not c.startswith("\\\\") and not c.startswith("//") and c not in out:
+            out.append(c)
+    return out
+
+
+def _within_trusted_wechat_roots(path):
+    """候选路径规范化后必须落在独立发现的微信数据根之内。"""
+    c = pathguard.canonical(path)
+    if not c or c.startswith("\\\\") or c.startswith("//"):
         return False
-    return False
+    return any(pathguard.is_same_or_within(c, t) for t in _trusted_wechat_roots())
 
 
 def wechat_receive_roots(root):
     """把微信根目录收窄到真实的用户接收文件子目录；无法识别则返回 []。
 
-    除目录结构外还要求微信来源证据，并拒绝中间符号链接/junction 逃逸。
+    候选必须先落在独立发现的微信数据根之内（平台标准位置、客户端配置或外部
+    显式声明），再满足精确接收目录结构，并拒绝 root 自身路径上层及其以下的
+    任何符号链接/junction 逃逸（仅豁免系统规范路径别名）。
     """
     if not root or not os.path.isdir(root) or os.path.islink(root):
         return []
     r = os.path.abspath(root)
+    if pathguard._has_reparse_segment(r):
+        return []
+    if not _within_trusted_wechat_roots(r):
+        return []
     base = os.path.basename(r).lower()
     parent = os.path.basename(os.path.dirname(r)).lower()
     if base == "file" and parent in ("msg", "filestorage", "messagetemp"):
-        if not _has_wechat_receive_evidence(r):
-            return []
         c = pathguard.canonical(r)
         return [c] if c else []
     if base == "filestorage":
         fdir = os.path.join(r, "File")
-        if not (os.path.isdir(fdir) and _has_wechat_receive_evidence(fdir)
+        if not (os.path.isdir(fdir)
                 and not pathguard._has_reparse_segment(fdir, r)):
             return []
         c = pathguard.canonical(fdir)
@@ -1744,8 +1793,6 @@ def wechat_receive_roots(root):
 
     def add(p):
         if not (p and os.path.isdir(p) and os.path.islink(p) is False):
-            return
-        if not _has_wechat_receive_evidence(p):
             return
         if pathguard._has_reparse_segment(p, r):
             return

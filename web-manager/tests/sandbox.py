@@ -98,6 +98,11 @@ class Sandbox:
         m.ALIASES.clear()
         m.RULES.clear()
 
+        # 可信微信数据根由外部显式声明（独立于 CFG['source_dirs']），
+        # 仅覆盖 self.tmp/wechat，沙箱内的普通目录不会被误当作微信来源。
+        self._env_backup = os.environ.get("WECHAT_FILES_DIR")
+        os.environ["WECHAT_FILES_DIR"] = os.path.join(self.tmp, "wechat")
+
         self._detect_backup = m.detect_sources
         m.detect_sources = lambda: []
         self._recycle_backup = m.to_recycle_bin
@@ -255,6 +260,10 @@ class Sandbox:
                     break
                 time.sleep(0.05)
         finally:
+            if self._env_backup is None:
+                os.environ.pop("WECHAT_FILES_DIR", None)
+            else:
+                os.environ["WECHAT_FILES_DIR"] = self._env_backup
             m.detect_sources = self._detect_backup
             m.to_recycle_bin = self._recycle_backup
             m._os_open_path = self._os_open_backup

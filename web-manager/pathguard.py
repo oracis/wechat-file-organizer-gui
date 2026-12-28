@@ -495,28 +495,67 @@ def guard_output_dir(path, allowed_roots, denied_roots=()):
     return True, ""
 
 
-def _has_reparse_segment(path, root):
-    """逐级检查 root 到 path 之间已存在的目录段是否为符号链接/junction。"""
+# POSIX 系统自身提供的规范路径别名；仅豁免这些固定映射，用户创建的链接一律拒绝。
+_POSIX_SYS_LINK_ALIASES = frozenset((
+    ("/var", "/private/var"),
+    ("/tmp", "/private/tmp"),
+))
+
+
+def _has_reparse_segment(path, root=None):
+    """逐级检查 root 到 path 之间已存在的目录段是否为符号链接/junction。
+
+    root 为 None 时从文件系统根逐级检查到 path（含 path 自身及其全部上层目录），
+    用于拒绝「表面符合微信接收目录结构、但上层链接将其重定向到别处」的授权逃逸；
+    仅豁免 _POSIX_SYS_LINK_ALIASES 中操作系统自身的规范路径映射。
+    """
     try:
         p = os.path.abspath(path)
-        r = canonical(root)
-        if not r:
-            return True
-        rel = os.path.relpath(p, r)
-        if rel == ".":
-            return False
-        if rel == ".." or rel.startswith(".." + os.sep):
-            return True
-        cur = r
-        for part in rel.split(os.sep):
-            cur = os.path.join(cur, part)
-            if os.path.islink(cur):
+        if root is None:
+            if os.name == "nt":
+                drive = os.path.splitdrive(p)[0]
+                cur = (drive + os.sep) if drive else os.sep
+                rest = p[len(cur):]
+            else:
+                cur = os.sep
+                rest = p.lstrip(os.sep)
+            parts = [x for x in rest.split(os.sep) if x and x != os.curdir]
+        else:
+            r = canonical(root)
+            if not r:
                 return True
-            if os.path.lexists(cur) and os.name == "nt":
+            rel = os.path.relpath(p, r)
+            if rel == ".":
+                return False
+            if rel == ".." or rel.startswith(".." + os.sep):
+                return True
+            cur = r
+            parts = [x for x in rel.split(os.sep) if x and x != os.curdir]
+        missing = False
+        for part in parts:
+            cur = os.path.join(cur, part)
+            if not os.path.lexists(cur):
+                missing = True
+                continue
+            if missing:
+                # 不存在的祖先段之后又出现已存在段，属异常/竞态，保守拒绝
+                return True
+            is_link = os.path.islink(cur)
+            is_reparse = False
+            if os.name == "nt":
                 import ctypes
                 attrs = ctypes.WinDLL("kernel32").GetFileAttributesW(cur)
-                if attrs == 0xFFFFFFFF or (attrs & 0x400):  # INVALID / REPARSE_POINT
+                if attrs == 0xFFFFFFFF:
                     return True
+                is_reparse = bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+            if is_link or is_reparse:
+                if os.name != "nt":
+                    real = os.path.normcase(os.path.realpath(cur))
+                    if any(os.path.normcase(a) == os.path.normcase(cur)
+                           and real == os.path.normcase(b)
+                           for a, b in _POSIX_SYS_LINK_ALIASES):
+                        continue
+                return True
         return False
     except (OSError, ValueError):
         return True

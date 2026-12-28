@@ -12,6 +12,11 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.10 消除 ClawHub 2.12.9 剩余 TP4 / LP1 / SDI-1 三条判据**：按平台细项报告做实现级收口，不再以目录名或文件名前缀自证微信来源。
+  - **TP4 上层重解析检查**：`pathguard._has_reparse_segment(path, root=None)` 支持省略 root 时从文件系统根逐级检查到目标路径的已存在段（Windows 含 reparse 属性），仅豁免 `_POSIX_SYS_LINK_ALIASES` 中系统自身规范映射（`/var`→`/private/var`、`/tmp`→`/private/tmp`）；`wechat_receive_roots()` 入口统一执行该检查，覆盖直接指向 `msg/file`、`FileStorage` 与通用根目录三个分支，消除上层 symlink/junction 逃逸。
+  - **LP1 网络能力误报**：技能包 `i18n.py` 中 `html.colophon_1` 英文措辞 `requests the OS recycle-bin semantics` 被静态规则误判为网络库，改为 `uses the OS recycle-bin semantics`；保留前端引用的 `web.err_request` 键。
+  - **SDI-1 独立可信微信根**：移除自指的 `_has_wechat_receive_evidence()`（原先把候选自身祖先的 `FileStorage`/`MessageTemp` 当作来源证据）；新增 `_client_configured_wechat_roots()` 与 `_trusted_wechat_roots()` / `_within_trusted_wechat_roots()`，仅从平台标准目录、微信客户端配置（Windows 注册表 `FileSavePath` / macOS plist）及外部显式声明 `WECHAT_FILES_DIR` 建立可信根，绝不读取本应用的 `CFG['source_dirs']`；`wechat_receive_roots()` 要求候选规范化后落在可信根内且满足精确接收目录结构，任意 `FileStorage/File` 树（含微信风格名称与文件名）无法注册或读取。
+  - 新增 `test_30_tp4_lp1.py` 5 例、`test_31_sdi1_trusted_roots.py` 4 例，更新 5 例旧契约断言以显式声明沙箱可信根，全量测试 **540 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.9 细项判据逐条整改（ClawHub 2.12.8 SkillSpector 7 条判据）**：承接 2.12.8 细项报告（TP4/AE1/LP1/SDI-1），把授权边界与声明对齐补到最后几处实现缺口。
   - **先校验后创建**：`pathguard.py` 新增 `_has_reparse_segment()` / `guard_new_dir()`，在创建目录前先校验落在授权根内并逐级排除符号链接/junction；`rules_apply()` 改为创建前 `guard_new_dir()` + `os.makedirs()` + 创建后 `guard_output_dir()` 复核，消除先建目录再校验的时间窗。
   - **接收根证据与链接逃逸**：`organize.py` 新增 `_has_received_dir_evidence()`、`wechat_manager.py` 新增 `_has_wechat_receive_evidence()`，仅凭 `msg/file` 等目录名不再被识别为微信来源，须有路径/同级结构/文件名证据；`wechat_receive_roots()` 同步拒绝中间 symlink/junction 逃逸，`--scan-all` 移除非接收媒体目录 `CustomEmotion`/`Fav` 并同步 SKILL/i18n 描述。
