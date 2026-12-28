@@ -13,6 +13,7 @@
 模块级路径，确保测试沙箱重定向目录后立即生效。
 """
 import os
+import sys
 
 
 def canonical(path):
@@ -128,11 +129,239 @@ _NET_FS_TYPES = frozenset((
     0x65735546,   # FUSE
 ))
 # 明确可判定为本地文件系统的类型白名单（/proc/mounts fstype）。
+# 注意：fstype 仅证明本地而非网络，固定/可移动另由平台原生设备元数据正向证明。
 _LOCAL_FSTYPES = frozenset((
     "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs",
     "ntfs", "ntfs3", "exfat", "fat", "vfat", "msdos",
     "apfs", "hfs", "hfsplus", "tmpfs", "overlay",
 ))
+# macOS mount.h: MNT_LOCAL / MNT_REMOVABLE 标志位
+_MNT_LOCAL = 0x00000100
+_MNT_REMOVABLE = 0x00000004
+_KCFSTRINGENCODING_UTF8 = 0x08000100
+
+
+def _read_sysfs(path, limit=64):
+    """只读小文件（如 /sys/block/<disk>/removable），失败返回空串。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit).strip()
+    except OSError:
+        return ""
+
+
+def _sysfs_removable(disk):
+    """读 /sys/block/<disk>/removable：'0'=固定，'1'=可移动，其余=未知。"""
+    if not disk or not all(c.isalnum() or c in "_.-" for c in disk):
+        return None
+    val = _read_sysfs("/sys/block/%s/removable" % disk, 16)
+    return val if val in ("0", "1") else None
+
+
+def _linux_fixed_device(device, opts):
+    """Linux：由 sysfs 设备元数据正向证明 backing device 为固定存储。"""
+    if not device.startswith("/dev/") or "removable" in opts:
+        return False
+    dev = device[len("/dev/"):]
+    if dev.startswith("dm-"):
+        try:
+            slaves = os.listdir("/sys/block/%s/slaves" % dev)
+        except OSError:
+            return False
+        # 逻辑卷只有在其全部底层设备均为固定时才放行
+        return bool(slaves) and all(_sysfs_removable(s) == "0" for s in slaves)
+    try:
+        disks = sorted(os.listdir("/sys/block"), key=len, reverse=True)
+    except OSError:
+        return False
+    for disk in disks:
+        if dev == disk:
+            return _sysfs_removable(disk) == "0"
+        if dev.startswith(disk):
+            rest = dev[len(disk):]
+            if rest.isdigit() or (rest.startswith("p") and rest[1:].isdigit()):
+                return _sysfs_removable(disk) == "0"
+    return False
+
+
+def _macos_fixed_device(mntfrom):
+    """macOS：经 IOKit IOMedia 设备树正向证明 backing device 内置且不可移动。
+
+    逐层查 BSD Name 匹配的 IOMedia 及其父节点，要求明确 Removable=False
+    或 Internal=True；设备树不可读或分类未知一律 fail-closed。
+    """
+    dev = str(mntfrom or "")
+    if not dev.startswith("/dev/"):
+        return False
+    bsd = os.path.basename(dev)
+    if not bsd:
+        return False
+    try:
+        import ctypes
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
+        iokit.IOServiceMatching.restype = ctypes.c_void_p
+        iokit.IOServiceGetMatchingServices.argtypes = [
+            ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        iokit.IOServiceGetMatchingServices.restype = ctypes.c_int32
+        iokit.IOIteratorNext.argtypes = [ctypes.c_uint32]
+        iokit.IOIteratorNext.restype = ctypes.c_uint32
+        iokit.IOObjectRelease.argtypes = [ctypes.c_uint32]
+        iokit.IOObjectRelease.restype = ctypes.c_int32
+        iokit.IORegistryEntryCreateCFProperties.argtypes = [
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p, ctypes.c_uint32]
+        iokit.IORegistryEntryCreateCFProperties.restype = ctypes.c_int32
+        iokit.IORegistryEntryGetParentEntry.argtypes = [
+            ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32)]
+        iokit.IORegistryEntryGetParentEntry.restype = ctypes.c_int32
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFStringCreateWithCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFStringGetCStringPtr.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        cf.CFStringGetCStringPtr.restype = ctypes.c_char_p
+        cf.CFStringGetCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        cf.CFBooleanGetValue.restype = ctypes.c_bool
+
+        def prop(props, name):
+            key = cf.CFStringCreateWithCString(
+                None, name.encode("utf-8"), _KCFSTRINGENCODING_UTF8)
+            if not key:
+                return None
+            try:
+                val = cf.CFDictionaryGetValue(props, key)
+                if not val:
+                    return None
+                tid = cf.CFGetTypeID(val)
+                if tid == cf.CFBooleanGetTypeID():
+                    return bool(cf.CFBooleanGetValue(val))
+                if tid == cf.CFStringGetTypeID():
+                    ptr = cf.CFStringGetCStringPtr(val, _KCFSTRINGENCODING_UTF8)
+                    if ptr:
+                        return ptr.decode("utf-8", "replace")
+                    buf = ctypes.create_string_buffer(256)
+                    if cf.CFStringGetCString(val, buf, len(buf), _KCFSTRINGENCODING_UTF8):
+                        return buf.value.decode("utf-8", "replace")
+                return None
+            finally:
+                cf.CFRelease(key)
+
+        def prop_from_entry(entry_ref, name):
+            p = ctypes.c_void_p()
+            if iokit.IORegistryEntryCreateCFProperties(
+                    entry_ref, ctypes.byref(p), None, 0) != 0:
+                return None
+            try:
+                return prop(p.value, name)
+            finally:
+                if p.value:
+                    cf.CFRelease(p.value)
+
+        matching = iokit.IOServiceMatching(b"IOMedia")
+        if not matching:
+            return False
+        iterator = ctypes.c_uint32()
+        if iokit.IOServiceGetMatchingServices(0, matching, ctypes.byref(iterator)) != 0:
+            return False
+        try:
+            entry = iokit.IOIteratorNext(iterator.value)
+            while entry:
+                try:
+                    name = prop_from_entry(entry, "BSD Name") or prop_from_entry(entry, "bsd-name")
+                    if name != bsd:
+                        continue
+                    cur, cur_props = entry, None
+                    for _depth in range(8):
+                        cur_props = ctypes.c_void_p()
+                        if iokit.IORegistryEntryCreateCFProperties(
+                                cur, ctypes.byref(cur_props), None, 0) != 0:
+                            break
+                        try:
+                            removable = prop(cur_props.value, "Removable")
+                            internal = prop(cur_props.value, "Internal")
+                            if removable is True:
+                                return False
+                            if removable is False or internal is True:
+                                return True
+                        finally:
+                            if cur_props.value:
+                                cf.CFRelease(cur_props.value)
+                        parent = ctypes.c_uint32()
+                        if iokit.IORegistryEntryGetParentEntry(
+                                cur, b"IOService", ctypes.byref(parent)) != 0:
+                            break
+                        if cur != entry:
+                            iokit.IOObjectRelease(cur)
+                        cur = parent.value
+                    if cur != entry:
+                        iokit.IOObjectRelease(cur)
+                finally:
+                    iokit.IOObjectRelease(entry)
+                entry = iokit.IOIteratorNext(iterator.value)
+            return False
+        finally:
+            iokit.IOObjectRelease(iterator.value)
+    except Exception:
+        return False
+
+
+def _win_fixed_volume(path):
+    """Windows：解析路径实际归属卷并正向证明为固定盘（非目录挂载点/重解析点）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetVolumePathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR,
+                                           wintypes.DWORD]
+        k32.GetVolumePathNameW.restype = wintypes.BOOL
+        k32.GetVolumeNameForVolumeMountPointW.argtypes = [
+            wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        k32.GetVolumeNameForVolumeMountPointW.restype = wintypes.BOOL
+        k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        k32.GetDriveTypeW.restype = wintypes.UINT
+        k32.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+        k32.GetFileAttributesW.restype = wintypes.DWORD
+
+        src = os.path.abspath(path)
+        prefix = os.path.splitdrive(src)[0]
+        if not prefix:
+            return False
+        root = prefix + os.sep
+        rel = os.path.relpath(src, root)
+        parts = [] if rel == os.curdir else rel.split(os.sep)
+        cur = root
+        for part in parts:
+            cur = os.path.join(cur, part)
+            if not os.path.lexists(cur):
+                break  # 尚不存在的未来子段无需校验，卷由其已存在祖先决定
+            attrs = k32.GetFileAttributesW(cur)
+            if attrs == 0xFFFFFFFF or (attrs & 0x400):
+                return False
+        vol_buf = ctypes.create_unicode_buffer(1024)
+        if not k32.GetVolumePathNameW(src, vol_buf, len(vol_buf)):
+            return False
+        vol = vol_buf.value
+        if len(vol) != 3 or vol[1:3] != ":\\":
+            return False
+        guid_buf = ctypes.create_unicode_buffer(512)
+        if not k32.GetVolumeNameForVolumeMountPointW(vol, guid_buf, len(guid_buf)):
+            return False
+        if not guid_buf.value.lower().startswith("\\\\?\\volume{"):
+            return False
+        return k32.GetDriveTypeW(vol) == _WIN_DRIVE_FIXED
+    except Exception:
+        return False
 
 
 def _nearest_existing(path):
@@ -148,22 +377,30 @@ def _nearest_existing(path):
 
 
 def _posix_local_volume(path):
-    """POSIX 侧正向证明本地卷：判不准一律返回 False（即按网络路径拒绝）。"""
+    """POSIX 侧正向证明固定存储卷：网络/可移动/判不准一律返回 False。
+
+    只查只读元数据（statvfs、/proc/mounts、/sys/block 或 IOKit），不修改磁盘。
+    本地文件系统白名单与 ST_LOCAL 只用于排除网络卷，固定性另由平台原生设备
+    元数据正向证明：
+    - Linux：/sys/block/<disk>/removable == '0'（逻辑卷要求全部 slave 固定）；
+      tmpfs 作为内存固定卷单独放行；无 sysfs 证据则 fail-closed。
+    - macOS：IOKit IOMedia 设备树明确 Removable=False 或 Internal=True。
+    """
     try:
         target = _nearest_existing(path)
         if not target:
             return False
         st = os.statvfs(target)
         flags = getattr(st, "f_flags", 0)
-        # macOS/BSD：ST_LOCAL 必须置位，ST_RDONLY 不可置位
-        if hasattr(os, "statvfs") and hasattr(st, "f_flags"):
+        if hasattr(st, "f_flags"):
             if hasattr(os, "ST_LOCAL") and not (flags & os.ST_LOCAL):
                 return False
             if hasattr(os, "ST_RDONLY") and (flags & os.ST_RDONLY):
                 return False
+            if sys.platform == "darwin" and (flags & _MNT_REMOVABLE):
+                return False
         if getattr(st, "f_type", 0) in _NET_FS_TYPES:
             return False
-        # Linux：按最长挂载点匹配 fstype，仅白名单本地类型放行
         mounts = ""
         for m in ("/proc/mounts", "/etc/mtab"):
             try:
@@ -172,38 +409,47 @@ def _posix_local_volume(path):
                 break
             except OSError:
                 continue
-        if mounts:
-            best_len, fstype = -1, ""
-            nc = os.path.normcase(os.path.realpath(target))
-            for line in mounts.splitlines():
-                parts = line.split()
-                if len(parts) < 3:
-                    continue
-                mp = os.path.normcase(parts[1])
-                if (nc == mp or nc.startswith(mp.rstrip("/") + "/")) and len(mp) > best_len:
-                    best_len, fstype = len(mp), parts[2].lower()
-            return fstype in _LOCAL_FSTYPES
-        # 无挂载表时，仅 macOS 的 ST_LOCAL 可作为正向证据
-        return bool(flags & getattr(os, "ST_LOCAL", 0))
+        if not mounts:
+            return False
+        best_len, device, fstype, opts = -1, "", "", ""
+        nc = os.path.normcase(os.path.realpath(target))
+        for line in mounts.splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            mp = os.path.normcase(parts[1])
+            if (nc == mp or nc.startswith(mp.rstrip("/") + "/")) and len(mp) > best_len:
+                best_len, device, fstype, opts = (
+                    len(mp), parts[0], parts[2].lower(), parts[3].lower())
+        if fstype not in _LOCAL_FSTYPES or "removable" in opts:
+            return False
+        low_dev = device.lower()
+        if any(k in low_dev for k in ("network", "afp", "nfs", "smb", "cifs",
+                                      "ftp", "diskimg", "cd9660")):
+            return False
+        # tmpfs 为内存卷，无外部可移动介质
+        if fstype == "tmpfs" and low_dev in ("tmpfs", "none"):
+            return True
+        if sys.platform == "darwin":
+            if os.path.realpath(target).startswith("/Volumes/"):
+                return False
+            return _macos_fixed_device(getattr(st, "f_mntfromname", ""))
+        if os.path.isdir("/sys/block"):
+            return _linux_fixed_device(device, opts)
+        return False
     except (OSError, ValueError):
         return False
 
 
 def is_network_path(path):
-    """识别 UNC / 网络挂载 / 未知或不可分类存储（fail-closed：判不准即拒绝）。"""
+    """识别 UNC / 网络挂载 / 可移动或未知存储（fail-closed：判不准即拒绝）。"""
     p = str(path or "")
     if not p or "\x00" in p:
         return True
     if p.startswith("\\\\") or p.startswith("//"):
         return True
     if os.name == "nt":
-        import ctypes
-        try:
-            drive = os.path.splitdrive(os.path.abspath(p))[0] + "\\"
-            dtype = ctypes.WinDLL("kernel32").GetDriveTypeW(drive)
-            return dtype != _WIN_DRIVE_FIXED  # 仅 DRIVE_FIXED 视为本地
-        except Exception:
-            return True
+        return not _win_fixed_volume(p)
     return not _posix_local_volume(p)
 
 

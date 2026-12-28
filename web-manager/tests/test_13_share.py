@@ -318,20 +318,17 @@ class TestShareHistory(unittest.TestCase):
             self.assertTrue(it["recorded"])
             self.assertTrue(it["time"])
 
-    def test_manual_zip_in_share_dir_is_listed_and_inspected(self):
+    def test_unregistered_zip_in_share_dir_is_ignored(self):
+        """v2.12.7：目录内出现不构成授权，未精确登记的 ZIP 不得列出/检查/删除。"""
         with Sandbox() as sb:
             os.makedirs(m.SHARE_DIR, exist_ok=True)
             zp = os.path.join(m.SHARE_DIR, "manual.zip")
             with zipfile.ZipFile(zp, "w") as z:
                 z.writestr("a.txt", "A")
                 z.writestr("b.txt", "B")
-            d = m.share_list()
-            self.assertEqual(len(d["items"]), 1)
-            it = d["items"][0]
-            self.assertEqual(it["name"], "manual.zip")
-            self.assertEqual(it["n"], 2)
-            self.assertFalse(it["encrypted"])
-            self.assertFalse(it["recorded"])
+            self.assertEqual(m.share_list()["items"], [])
+            self.assertFalse(m.share_delete(zp)["ok"])
+            self.assertTrue(os.path.isfile(zp))
 
     def test_custom_dest_listed_via_history(self):
         with Sandbox() as sb:

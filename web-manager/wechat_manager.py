@@ -2274,27 +2274,52 @@ def app_trash_add(paths, reason=""):
             "id": tid, "files": moved}
 
 
-def app_trash_list():
-    _ensure_dirs()
-    out = []
-    for name in sorted(os.listdir(TRASH_DIR), reverse=True):
-        meta = os.path.join(TRASH_DIR, name, "meta.json")
-        if not os.path.isfile(meta):
-            continue
-        try:
-            with open(meta, encoding="utf-8") as f:
-                out.append(json.load(f))
-        except Exception:
-            pass
-    return out
+def _valid_trash_id(tid):
+    """严格回收站条目 ID：仅字母数字与 -/_，拒绝点组件与路径分隔符。"""
+    return isinstance(tid, str) and bool(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", tid))
 
 
 def _load_trash_meta(tid):
-    p = os.path.join(TRASH_DIR, os.path.basename(tid), "meta.json")
-    if not os.path.isfile(p):
+    """读取回收站条目元数据；打开前先校验 box 与 meta.json 的真实路径边界。
+
+    列表、恢复、永久清空共用此加载器，避免「先读后校验」导致越权 JSON 读取
+    （如 planted box 或 meta.json 符号链接指向应用目录之外）。
+    返回 (meta_dict, real_box) 或 (None, None)。
+    """
+    if not _valid_trash_id(tid):
         return None, None
-    with open(p, encoding="utf-8") as f:
-        return json.load(f), os.path.dirname(p)
+    try:
+        box = os.path.join(TRASH_DIR, tid)
+        if os.path.islink(box) or not pathguard.guard_inside(box, TRASH_DIR)[0]:
+            return None, None
+        real_box = pathguard.canonical(box)
+        meta = os.path.join(real_box, "meta.json")
+        if (os.path.islink(meta)
+                or not pathguard.guard_inside(meta, real_box)[0]
+                or not pathguard.guard_inside(meta, TRASH_DIR)[0]
+                or not os.path.isfile(meta)):
+            return None, None
+        with open(meta, encoding="utf-8") as f:
+            d = json.load(f)
+        return (d, real_box) if isinstance(d, dict) else (None, None)
+    except (OSError, ValueError):
+        return None, None
+
+
+def app_trash_list():
+    """列出回收站条目；仅返回通过 realpath 边界校验的本应用元数据。"""
+    _ensure_dirs()
+    out = []
+    try:
+        names = sorted(os.listdir(TRASH_DIR), reverse=True)
+    except OSError:
+        return out
+    for name in names:
+        meta, _box = _load_trash_meta(name)
+        if meta is not None:
+            out.append(meta)
+    return out
 
 
 def app_trash_restore(tids):
@@ -2338,7 +2363,10 @@ def app_trash_restore(tids):
                                  "name": x.get("name", ""), "size": x.get("size", 0)})
             except Exception as e:
                 failed.append({"path": dst, "error": str(e)})
-        os.remove(os.path.join(box, "meta.json"))
+        meta_path = os.path.join(box, "meta.json")
+        if (not os.path.islink(meta_path)
+                and pathguard.guard_inside(meta_path, box)[0]):
+            os.remove(meta_path)
         write_report("restore", ok_items, failed, {"id": tid})
         restored.extend(ok_items)
     return {"ok": not failed, "n": len(restored), "failed": failed}
@@ -2534,6 +2562,16 @@ def _narrow_backup_task_dir(path):
     if pathguard.is_same_or_within(c, BACKUP_DIR):
         return c
     return c if _policy_dest_ok(c) else ""
+
+
+def _registered_backup_tasks():
+    """返回 {任务目录名: 已校验真实路径}，仅含显式登记的 bk-* 任务目录。"""
+    out = {}
+    for task in _registered_backup_roots():
+        name = os.path.basename(task)
+        if name.startswith("bk-") and name not in out:
+            out[name] = task
+    return out
 
 
 def _load_backup_dirs():
@@ -2750,43 +2788,39 @@ def _zip_meta(path, fallback=None):
 
 
 def share_list():
-    """列出可管理的分享包：默认分享目录内的 ZIP + 分享历史中仍存在的 ZIP。
+    """列出可管理的分享包：仅从本应用精确登记的 ZIP 文件构建，不枚举目录。
 
-    时间/大小取文件当前状态，文件数/是否加密直接读 ZIP 判断；按时间倒序。
+    分享历史只作为文件数/加密标记的展示回退信息，不作为授权来源；每个候选
+    在 stat 与读取 ZIP 元数据前均复核精确登记与真实路径一致。
     """
-    by_path = {}
     with SHARE_HISTORY_LOCK:
         hist = _share_history_load()
+    by_canon = {}
     for x in hist:
         p = x.get("path")
         if isinstance(p, str) and p:
-            ap = os.path.abspath(p)
-            if _guard_input(ap)[0] and os.path.isfile(ap):
-                by_path[ap] = x
-    try:
-        if os.path.isdir(SHARE_DIR):
-            for fn in os.listdir(SHARE_DIR):
-                if not fn.lower().endswith(".zip"):
-                    continue
-                ap = os.path.abspath(os.path.join(SHARE_DIR, fn))
-                if os.path.isfile(ap) and ap not in by_path:
-                    by_path[ap] = {}
-    except Exception:
-        pass
+            c = pathguard.canonical(p)
+            if c and c not in by_canon:
+                by_canon[c] = x
     items = []
-    for ap, meta in by_path.items():
-        try:
-            st = os.stat(ap)
-        except Exception:
+    for c in _registered_share_files():
+        if not _guard_input(c)[0] or c != pathguard.canonical(c):
             continue
-        n, enc = _zip_meta(ap, meta)
+        try:
+            st = os.stat(c)
+            if not os.path.isfile(c) or c != pathguard.canonical(c):
+                continue
+        except OSError:
+            continue
+        meta = by_canon.get(c, {})
+        n, enc = _zip_meta(c, meta)
         items.append({
-            "path": ap, "name": os.path.basename(ap),
+            "path": c, "name": os.path.basename(c),
             "n": n, "bytes": st.st_size,
             "mtime": st.st_mtime,
             "time": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
             "encrypted": enc,
-            "dest": os.path.dirname(ap),
+            "dest": os.path.dirname(c),
             "recorded": bool(meta),
         })
     items.sort(key=lambda x: (x.get("mtime") or 0), reverse=True)
@@ -2794,35 +2828,18 @@ def share_list():
 
 
 def _share_in_scope(path):
-    """只允许管理默认分享目录内或分享历史里的 ZIP，避免成为任意文件删除接口。"""
-    ap = os.path.abspath(path)
-    try:
-        real = os.path.realpath(ap)
-        base = os.path.realpath(SHARE_DIR)
-        if real.lower().startswith(base.lower() + os.sep):
-            return True
-    except Exception:
-        pass
-    with SHARE_HISTORY_LOCK:
-        hist = _share_history_load()
-    for x in hist:
-        p = x.get("path")
-        if not isinstance(p, str) or not p:
-            continue
-        try:
-            if os.path.realpath(os.path.abspath(p)) == os.path.realpath(ap):
-                return True
-        except Exception:
-            continue
-    return False
+    """只允许管理本应用精确登记的单个 ZIP，历史与目录出现均不构成授权。"""
+    c = pathguard.canonical(path)
+    return bool(c and c in _registered_share_files()
+                and _guard_input(c)[0])
 
 
 def share_delete(path):
     """删除分享包：移入系统回收站（可恢复），并同步清理分享历史。"""
     if not isinstance(path, str) or not path.strip():
         return {"ok": False, "error": _v2t("v2.share_bad_path")}
-    ap = os.path.abspath(path)
-    if not ap.lower().endswith(".zip") or not os.path.isfile(ap) \
+    ap = pathguard.canonical(path)
+    if not ap or not ap.lower().endswith(".zip") or not os.path.isfile(ap) \
             or not _share_in_scope(ap):
         return {"ok": False, "error": _v2t("v2.share_bad_path")}
     ok, fails = to_recycle_bin([ap])
@@ -2912,55 +2929,47 @@ def share_zip(paths, dest="", name="", template="", keep_rel=False, password="")
 
 
 def backup_list():
-    """列出备份任务（按时间倒序），仅默认备份根与本应用显式登记的任务目录。"""
+    """列出备份任务（按时间倒序），只认本应用显式登记的精确任务目录。"""
     out = []
-    roots = [pathguard.canonical(BACKUP_DIR)]
-    for t in _registered_backup_roots():
-        if not pathguard.is_same_or_within(t, BACKUP_DIR) and t not in roots:
-            roots.append(t)
-    for root in roots:
-        if not root:
+    for task in _registered_backup_roots():
+        meta = os.path.join(task, "manifest.json")
+        if (os.path.islink(meta)
+                or not pathguard.guard_inside(meta, task)[0]
+                or not os.path.isfile(meta)):
             continue
-        is_task = bool(_narrow_backup_task_dir(root))
-        metas = [os.path.join(root, "manifest.json")] if is_task else []
-        if not is_task:
-            try:
-                metas = [os.path.join(root, name, "manifest.json")
-                         for name in sorted(os.listdir(root), reverse=True)]
-            except OSError:
-                metas = []
-        for meta in metas:
-            if not os.path.isfile(meta):
-                continue
-            try:
-                with open(meta, encoding="utf-8") as f:
-                    d = json.load(f)
-                d["task_dir"] = os.path.dirname(meta)
+        try:
+            with open(meta, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                d["task_dir"] = task
                 out.append(d)
-            except Exception:
-                continue
+        except (OSError, ValueError):
+            continue
     out.sort(key=lambda x: x.get("time", ""), reverse=True)
     return out
 
 
 def _backup_meta(bid):
-    tid = os.path.basename(str(bid))
-    roots = [pathguard.canonical(BACKUP_DIR)]
-    for t in _registered_backup_roots():
-        if not pathguard.is_same_or_within(t, BACKUP_DIR) and t not in roots:
-            roots.append(t)
-    for root in roots:
-        if not root:
-            continue
-        is_task = bool(_narrow_backup_task_dir(root))
-        cands = ([os.path.join(root, "manifest.json")] if is_task
-                 else [os.path.join(root, "bk-" + tid, "manifest.json")])
-        for meta in cands:
-            if os.path.isfile(meta) and (is_task
-                                         or os.path.basename(os.path.dirname(meta)) == "bk-" + tid):
-                with open(meta, encoding="utf-8") as f:
-                    return json.load(f), os.path.dirname(meta)
-    return None, None
+    """只从显式任务注册表按 ID 加载清单，读取前校验任务与 manifest 真实路径。"""
+    tid = str(bid or "")
+    if tid.startswith("bk-"):
+        tid = tid[3:]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tid):
+        return None, None
+    task = _registered_backup_tasks().get("bk-" + tid)
+    if not task:
+        return None, None
+    meta = os.path.join(task, "manifest.json")
+    if (os.path.islink(meta)
+            or not pathguard.guard_inside(meta, task)[0]
+            or not os.path.isfile(meta)):
+        return None, None
+    try:
+        with open(meta, encoding="utf-8") as f:
+            d = json.load(f)
+        return (d, task) if isinstance(d, dict) else (None, None)
+    except (OSError, ValueError):
+        return None, None
 
 
 def backup_restore(bid):
@@ -3039,7 +3048,9 @@ def backup_file_detail(bid):
         return None
     files = []
     for x in meta.get("files", []):
-        p = os.path.join(task_dir, x.get("rel", "").replace("/", os.sep))
+        ok_rel, p = pathguard.guard_manifest_rel(x.get("rel", ""), task_dir)
+        if not ok_rel:
+            continue
         files.append({"name": x.get("name", ""), "rel": x.get("rel", ""),
                       "size": x.get("size", 0), "sender": x.get("sender", ""),
                       "exists": os.path.isfile(p)})
