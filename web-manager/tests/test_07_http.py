@@ -111,7 +111,7 @@ class TestFilesAndConfig(HttpCase):
         os.makedirs(extra)
         st, bad = self.sb.api("/api/sources/add", {"path": extra})
         self.assertFalse(bad["ok"])  # 非微信结构目录不得添加为源根
-        os.makedirs(os.path.join(extra, "acc1", "msg", "file"))
+        os.makedirs(os.path.join(extra, "wxid_acc1", "msg", "file"))
         st, data = self.sb.api("/api/sources/add", {"path": extra})
         self.assertTrue(data["ok"])
         self.assertIn(os.path.abspath(extra), data["source_dirs"])

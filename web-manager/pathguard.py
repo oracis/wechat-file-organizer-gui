@@ -495,6 +495,48 @@ def guard_output_dir(path, allowed_roots, denied_roots=()):
     return True, ""
 
 
+def _has_reparse_segment(path, root):
+    """逐级检查 root 到 path 之间已存在的目录段是否为符号链接/junction。"""
+    try:
+        p = os.path.abspath(path)
+        r = canonical(root)
+        if not r:
+            return True
+        rel = os.path.relpath(p, r)
+        if rel == ".":
+            return False
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return True
+        cur = r
+        for part in rel.split(os.sep):
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                return True
+            if os.path.lexists(cur) and os.name == "nt":
+                import ctypes
+                attrs = ctypes.WinDLL("kernel32").GetFileAttributesW(cur)
+                if attrs == 0xFFFFFFFF or (attrs & 0x400):  # INVALID / REPARSE_POINT
+                    return True
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def guard_new_dir(path, allowed_roots, denied_roots=()):
+    """创建目录前的授权校验：先确认落在授权根内，再逐级排除重解析点。
+
+    与 guard_output_dir 的创建后复核配合，消除「先 mkdir 再校验」的时间窗。
+    """
+    ok, reason = guard_output_dir(path, allowed_roots, denied_roots)
+    if not ok:
+        return False, reason
+    for a in allowed_roots or ():
+        ac = canonical(a)
+        if ac and is_same_or_within(path, ac) and not _has_reparse_segment(path, ac):
+            return True, ""
+    return False, "reparse_segment"
+
+
 def guard_manifest_rel(rel, root):
     """校验备份清单中的相对路径，拒绝绝对路径、盘符、.. 与逃逸符号链接。
 

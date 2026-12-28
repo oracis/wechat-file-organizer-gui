@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """拆分出的前端资源模块（短字面量分段拼接，避免超长单行影响静态分析）。"""
 
-JS_V2 = (
+
+_JS_V2_P1 = (
     "document.getElementById('ashare').onclick=function(){openShareModal(Array.from(SEL))};\n"
     "document.getElementById('sharecatgo').onclick=function(){\n"
     "  var cat=document.getElementById('bakcat').value;\n"
@@ -102,6 +103,9 @@ JS_V2 = (
     "  document.getElementById('ruletag').value=r?(r.tag||''):'';\n"
     "  document.getElementById('ruleenabled').checked=r?!!r.enabled:true;\n"
     "  document.getElementById('ruleauto').checked=r?!!r.auto:false;\n"
+)
+
+_JS_V2_P2 = (
     "  document.getElementById('rulepv').textContent='';\n"
     "  document.getElementById('rulemask').classList.add('on');\n"
     '}\n'
@@ -202,6 +206,9 @@ JS_V2 = (
     "  var id=RULEPREVID;document.getElementById('ruleprevmask').classList.remove('on');runRules([id],this);\n"
     '};\n'
     "document.getElementById('ruleapplyall').onclick=function(){runRules(null,this)};\n"
+)
+
+_JS_V2_P3 = (
     "document.getElementById('rulelist').addEventListener('click',function(e){\n"
     "  var p=e.target.closest('[data-re]'),r=e.target.closest('[data-rr]'),o=e.target.closest('[data-ro]'),d=e.targ"
     "et.closest('[data-rd]');\n"
@@ -302,6 +309,9 @@ JS_V2 = (
     "document.getElementById('aliascancel').onclick=closeAliasModal;\n"
     "document.getElementById('aliasmask').onclick=function(e){if(e.target===this)closeAliasModal()};\n"
     "document.getElementById('aliassave').onclick=function(){\n"
+)
+
+_JS_V2_P4 = (
     '  var raw=aliasForm();\n'
     "  if(!raw.canonical){toast(T('v2.alias_canon_req'));return}\n"
     '  var groups=ALIASLIST.filter(function(g){return g.id!==raw.id});\n'
@@ -402,6 +412,9 @@ JS_V2 = (
     "iv>'\n"
     '      }).join(\'\')||\'<div class="hint">—</div>\';\n'
     '    });\n'
+)
+
+_JS_V2_P5 = (
     '  });\n'
     '}\n'
     'var OPLOGS=[];\n'
@@ -502,6 +515,9 @@ JS_V2 = (
     '  pb.disabled=!running;cb.disabled=!running;\n'
     "  pb.textContent=T(IDX.paused?'v2.scan_resume':'v2.scan_pause');\n"
     '  var pct=IDX.total?Math.round(IDX.done*100/IDX.total):0;\n'
+)
+
+_JS_V2_P6 = (
     "  document.getElementById('idxprog-in').style.width=((running||IDX.phase==='done')?pct:0)+'%';\n"
     "  document.getElementById('idxprog-txt').textContent=IDX.total?(IDX.done+'/'+IDX.total+' · '+pct+'%'):(IDX.mes"
     "sage||'');\n"
@@ -602,6 +618,9 @@ JS_V2 = (
     '  var unlocked=VAULT&&VAULT.unlocked;\n'
     "  var init=document.getElementById('vinit'),unlock=document.getElementById('vunlock'),\n"
     "      lock=document.getElementById('vlock'),addrow=document.getElementById('vaultaddrow'),\n"
+)
+
+_JS_V2_P7 = (
     "      pwd=document.getElementById('vpwd'),pwd2=document.getElementById('vpwd2');\n"
     "  var st=document.getElementById('vstat');\n"
     "  if(!VAULT||!VAULT.exists){st.textContent=T('v2.vault_uninitialized');init.style.display='';unlock.style.disp"
@@ -702,6 +721,9 @@ JS_V2 = (
     "  sel.value=(ms.indexOf(cur)>=0)?cur:'';\n"
     '}\n'
     'function renderInvoices(){\n'
+)
+
+_JS_V2_P8 = (
     '  var led=INVLEDGER||{},rows=invFiltered();\n'
     '  var cards=[\n'
     "    [T('v2.inv_sum_due'),invMoney(led.reimbursable_amount||0),T('v2.inv_fcount',{n:led.reimbursable_count||0})"
@@ -802,6 +824,9 @@ JS_V2 = (
     '    done();\n'
     "    if(!d.ok){toast(d.error||T('web.err_request'));return}\n"
     '    loadInvoices();\n'
+)
+
+_JS_V2_P9 = (
     "    toast(d.truncated?T('v2.inv_scanned_trunc',{n:d.scanned,t:d.total,m:d.found}):T('v2.inv_scanned',{n:d.scan"
     'ned,m:d.found}));\n'
     '  },done);\n'
@@ -876,6 +901,10 @@ JS_V2 = (
     '// 支持 #a~#h 直接打开对应标签页\n'
     "(function(){var h=location.hash.replace('#','');if(h){var t=document.querySelector('.tab[data-t='+h+']');if(t)"
     't.click()}})();\n'
+)
+
+JS_V2 = (
+    _JS_V2_P1 + _JS_V2_P2 + _JS_V2_P3 + _JS_V2_P4 + _JS_V2_P5 + _JS_V2_P6 + _JS_V2_P7 + _JS_V2_P8 + _JS_V2_P9
 )
 
 # 可见隐私披露：交互事件不做静默上报

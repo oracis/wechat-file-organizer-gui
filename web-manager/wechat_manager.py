@@ -1456,6 +1456,9 @@ def search_content(q, limit=200):
     for ap, rec in idx.items():
         if not os.path.exists(ap):
             continue
+        # 缓存命中仍须复核当前输入授权，防止根目录变更后泄漏旧结果
+        if not _guard_input(ap)[0]:
+            continue
         text = rec.get("text", "") or ""
         low = text.lower()
         if not all(t in low for t in terms):
@@ -1675,7 +1678,8 @@ def _app_roots():
     配置文件 CONFIG_PATH、备份索引等单文件由模块按精确路径单独读写，
     绝不把 os.path.dirname(CONFIG_PATH)（即用户家目录）纳入目录授权根。
     """
-    roots = [TRASH_DIR, BACKUP_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]
+    # BACKUP_DIR 不整体授权：仅 _registered_backup_roots() 登记的精确任务目录放行
+    roots = [TRASH_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]
     out = []
     for p in roots:
         c = pathguard.canonical(p)
@@ -1684,22 +1688,67 @@ def _app_roots():
     return out
 
 
+_WECHAT_EVIDENCE_HINTS = ("wechat files", "weixin files", "xwechat_files",
+                          "xinwechat", "wxid_", "wechat", "weixin")
+
+
+def _has_wechat_receive_evidence(p):
+    """证明接收目录具备微信来源证据（路径/同级结构/文件名），判不准返回 False。"""
+    try:
+        ap = os.path.abspath(p)
+        if any(h in ap.lower() for h in _WECHAT_EVIDENCE_HINTS):
+            return True
+        parent = os.path.dirname(ap)
+        for base in dict.fromkeys((parent, os.path.dirname(parent))):
+            if base and os.path.isdir(base):
+                for sub in ("Image", "Video", "Voice", "Attachment",
+                            "FileStorage", "MessageTemp"):
+                    if os.path.isdir(os.path.join(base, sub)):
+                        return True
+        with os.scandir(ap) as it:
+            for idx, e in enumerate(it):
+                if idx >= 20:
+                    break
+                low = e.name.lower()
+                if low.startswith("wxid_") or low.startswith("mmexport") \
+                        or low.startswith("微信"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def wechat_receive_roots(root):
-    """把微信根目录收窄到真实的用户接收文件子目录；无法识别则返回 []。"""
+    """把微信根目录收窄到真实的用户接收文件子目录；无法识别则返回 []。
+
+    除目录结构外还要求微信来源证据，并拒绝中间符号链接/junction 逃逸。
+    """
     if not root or not os.path.isdir(root) or os.path.islink(root):
         return []
     r = os.path.abspath(root)
     base = os.path.basename(r).lower()
     parent = os.path.basename(os.path.dirname(r)).lower()
     if base == "file" and parent in ("msg", "filestorage", "messagetemp"):
+        if not _has_wechat_receive_evidence(r):
+            return []
         c = pathguard.canonical(r)
         return [c] if c else []
     if base == "filestorage":
-        c = pathguard.canonical(os.path.join(r, "File"))
-        return [c] if c and os.path.isdir(c) else []
+        fdir = os.path.join(r, "File")
+        if not (os.path.isdir(fdir) and _has_wechat_receive_evidence(fdir)
+                and not pathguard._has_reparse_segment(fdir, r)):
+            return []
+        c = pathguard.canonical(fdir)
+        return [c] if c else []
     out = []
 
     def add(p):
+        if not (p and os.path.isdir(p) and os.path.islink(p) is False):
+            return
+        if not _has_wechat_receive_evidence(p):
+            return
+        if pathguard._has_reparse_segment(p, r):
+            return
         c = pathguard.canonical(p)
         if c and c not in out:
             out.append(c)
@@ -3258,6 +3307,12 @@ def rules_apply(ids=None, files=None, auto=False):
                     break
                 sub = r["subdir"].replace("/", os.sep)
                 outdir = os.path.join(root, sub) if sub else root
+                # 创建前先校验授权与逐级重解析点，再 mkdir，最后复核真实路径
+                ok_pre, pre_reason = pathguard.guard_new_dir(
+                    outdir, _output_roots(), _source_roots_guard())
+                if not ok_pre:
+                    failed.append({"path": p, "error": pre_reason})
+                    break
                 os.makedirs(outdir, exist_ok=True)
                 # 创建后再校验真实路径，阻止既有符号链接/junction 把子目录重定向出归档根
                 ok_dir, dir_reason = pathguard.guard_output_dir(
