@@ -12,6 +12,10 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.14 消除 ClawHub 2.12.13 细项 SDI-1 confirmed 缺口与失败副本永久删除声明冲突**：按细项报告收口标签元数据授权边界与命令行失败副本处理方式。
+  - **失败副本不再永久删除**：`organize.py` 的 `_exclusive_copy_from_handle()` 在复制异常时不再 `os.unlink(dst)`，改为保留未完成副本并把其路径附在异常信息中报告（`partial_copy_kept`），与「CLI 不调用永久删除接口」的声明一致（消除 TP4 HIGH / SDI-1 LOW 两条 disagreed 判据）。
+  - **标签元数据精确授权**：新增 `_tag_target_ok()`（与 `/api/sender/set` 同口径，`_guard_input` + canonical 后确认为授权普通文件且非链接）；`/api/tag/set` 与共享 `set_tags()` 均先校验再登记，`load_tags()` 与 `/api/tags` 过滤历史遗留越界条目，杜绝通过标签元数据探测或登记越界路径（SDI-1 LOW confirmed 0.99）。
+  - 新增 `test_35_21214_closing.py` 4 例（AST 静态核验无删除接口、失败副本保留与路径报告、越界标签接口与直接调用拒绝、历史越界标签过滤）；全量测试 **565 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.13 消除 ClawHub 2.12.12 细项 confirmed 两处缺口与 T09 跨端口会话凭据暴露**：按细项报告收口回收站元数据隔离、命令行复制后源对象复核与回环认证通道。
   - **SDI-1 应用回收站载荷与元数据隔离**：`app_trash_add()` 将载荷统一移入 `box/files/` 并以序号前缀唯一命名，`box/meta.json` 改用 `O_CREAT|O_EXCL` 独占创建（失败则回滚已移动载荷）；名为 `meta.json` 的归档副本及同批重名文件不再截断元数据。`_load_trash_meta()` 校验 `files/` 目录非链接；`app_trash_restore()` / `app_trash_purge()` 经 `_trash_stored_ok()` 仅放行载荷目录内文件且拒绝元数据文件本身，拒绝时保留现场不删除条目元数据，部分恢复成功时重写剩余条目。
   - **SDI-4 命令行源身份与内容复核**：`organize.py` 新增 `_file_identity()` / `_exclusive_copy_from_handle()`，从打开的源文件句柄读取并计算 sha256、记录 `(st_dev, st_ino, st_size, st_mtime_ns)`；复制后与回收前双重复核源身份和内容摘要，任一变化即保留源、报告 `source_changed_skip_recycle` 并跳过清理，兑现「绝不回收被替换过的路径」。

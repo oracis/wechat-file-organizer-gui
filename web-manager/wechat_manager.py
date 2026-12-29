@@ -278,8 +278,11 @@ def load_tags():
             with open(TAGS_PATH, encoding="utf-8") as f:
                 d = json.load(f)
             if isinstance(d, dict):
-                TAGS = {str(k): [str(t) for t in v if str(t).strip()]
-                        for k, v in d.items() if isinstance(k, str) and isinstance(v, list)}
+                TAGS = {
+                    str(k): [str(t).strip()[:24] for t in v if str(t).strip()][:8]
+                    for k, v in d.items()
+                    if isinstance(k, str) and isinstance(v, list) and _tag_target_ok(k)
+                }
                 return
     except Exception:
         pass
@@ -301,14 +304,18 @@ def tags_of(path):
 
 
 def set_tags(path, tags):
+    """仅登记授权范围内的真实普通文件；越界路径一律拒绝，返回是否成功。"""
+    if not _tag_target_ok(path):
+        return False
     key = os.path.abspath(path)
-    tags = [t for t in tags if t][:8]
+    tags = [str(t).strip()[:24] for t in tags if str(t).strip()][:8]
     with TAGS_LOCK:
         if tags:
             TAGS[key] = tags
         else:
             TAGS.pop(key, None)
     save_tags()
+    return True
 
 
 def all_tag_values():
@@ -368,8 +375,6 @@ def render_export_name(template, src_name, mtime, sender):
         s += ext
     return s
 
-
-load_tags()
 
 # 文件名里可安全推断的发送人/群名前缀：明确分隔符，避免把普通文件名误判成人名
 _SENDER_PATTERNS = [
@@ -2040,6 +2045,21 @@ def _delete_roots():
 def _guard_input(path):
     """校验输入文件属于授权根，且穿透符号链接后仍在根内。"""
     return pathguard.guard_file(path, _input_roots(), ())
+
+
+def _tag_target_ok(path):
+    """标签元数据只接受授权范围内的真实普通文件（与 /api/sender/set 同口径）。"""
+    if not isinstance(path, str) or not path:
+        return False
+    ok, _ = _guard_input(path)
+    if not ok:
+        return False
+    c = pathguard.canonical(path)
+    return bool(c and os.path.isfile(c) and not os.path.islink(path))
+
+
+# 依赖 _guard_input / _input_roots，模块初始化完成后再载入并过滤既有越界标签
+load_tags()
 
 
 def _guard_delete(path):
@@ -4543,8 +4563,13 @@ class Handler(BaseHTTPRequestHandler):
                                    "clue": sender_explain(p, os.path.basename(p))})
         if path == "/api/tags":
             with TAGS_LOCK:
-                marks = {k: list(v) for k, v in TAGS.items()}
-            return self.send_json({"marks": marks, "values": all_tag_values()})
+                marks = {k: list(v) for k, v in TAGS.items() if _tag_target_ok(k)}
+            vals = {}
+            for ts in marks.values():
+                for t in ts:
+                    vals[t] = vals.get(t, 0) + 1
+            return self.send_json({"marks": marks,
+                                   "values": sorted(vals, key=lambda t: (-vals[t], t))})
         if path == "/api/stats":
             return self.send_json({"events": event_stats(), "reports": len(list_reports())})
         if path == "/api/dashboard":
@@ -4794,13 +4819,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": ok, "groups": list(ALIASES)})
         if path == "/api/tag/set":
             p = data.get("path", "")
-            if not isinstance(p, str) or not p or not os.path.exists(p):
+            if not _tag_target_ok(p):
                 return self.send_json({"ok": False, "error": "invalid path"})
             raw = data.get("tags", [])
             if isinstance(raw, str):
                 raw = [x for x in re.split(r"[,，;；]", raw) if x]
             tags = [str(x).strip()[:24] for x in raw if str(x).strip()][:8]
-            set_tags(p, tags)
+            if not set_tags(p, tags):
+                return self.send_json({"ok": False, "error": "invalid path"})
             track_event("tag", n=len(tags))
             return self.send_json({"ok": True, "tags": tags})
         if path == "/api/track":
