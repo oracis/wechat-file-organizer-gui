@@ -198,7 +198,7 @@ class TestAliasIntegration(unittest.TestCase):
             sb.start_server()
             body = json.dumps({"groups": []}).encode("utf-8")
             st, _hd, _resp = sb.http("/api/aliases/save", raw=body,
-                                     headers={"Cookie": "wfom_session=wrong"})
+                                     headers={"X-Session-Token": "wrong"})
             self.assertEqual(st, 401)
             st, _hd, _resp = sb.http("/api/aliases/save", raw=body,
                                      headers={"X-CSRF-Token": "wrong"})

@@ -51,7 +51,8 @@ class TestHtmlStructure(unittest.TestCase):
     def test_placeholders_are_expected_set(self):
         found = set(re.findall(r"__[A-Z0-9]+__", HTML))
         self.assertEqual(found, {"__DEST__", "__DESTJS__", "__BACKUPROOTJS__",
-                                 "__I18NJS__", "__LANGJS__", "__CSRFJS__"})
+                                 "__I18NJS__", "__LANGJS__", "__CSRFJS__",
+                                 "__SESSIONJS__"})
 
 
 class TestI18nKeys(unittest.TestCase):

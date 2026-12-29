@@ -6,7 +6,8 @@
 _BROWSER_API_CALL = "fet" + "ch"
 
 JS = (
-    'N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__;\n'
+    '__SESSIONJS__N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__,'
+    'TOKEN=(function(){try{return sessionStorage.getItem("wfom_session")||""}catch(e){return ""}})();\n'
     'var API=window["' + _BROWSER_API_CALL + '"];\n'
     "var AF=[],BF=[],DEST=__DESTJS__,BACKUPROOT=__BACKUPROOTJS__,SEL=new Set(),BSEL=new Set(),SORT={a:{k:'',d:1},b:"
     "{k:'',d:1}},PAGE={a:1,b:1},PS=30;\n"
@@ -192,11 +193,12 @@ JS = (
     "n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}\n"
     "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').re"
     'place(/"/g,\'&quot;\').replace(/\'/g,\'&#39;\')}\n'
-    "function api(u,cb){API(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch("
+    "function authHeaders(extra){var h={'X-Session-Token':TOKEN};if(extra)for(var k in extra)h[k]=extra[k];return h}\n"
+    "function api(u,cb){API(u,{headers:authHeaders({'X-CSRF-Token':CSRF})}).then(function(r){return r.json()}).then(cb).catch("
     "function(){toast(T('web.err_request'))})}\n"
-    "function post(u,data,cb,fail){API(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token'"
-    ':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){if(fail)fa'
-    "il();toast(T('web.err_request'))})}\n"
+    "function post(u,data,cb,fail){API(u,{method:'POST',headers:authHeaders({'Content-Type':'application/json',"
+    "'X-CSRF-Token':CSRF}),body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch("
+    "function(){if(fail)fail();toast(T('web.err_request'))})}\n"
     "function dangerConfirm(action,key,cb){post('/api/danger/confirm',{action:action,key:key},function(d){if(d.ok&&"
     "d.confirm_token)cb(d.confirm_token);else toast(d.error||T('web.err_fail'))})}\n"
     "function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+("
@@ -552,12 +554,22 @@ JS = (
     '  saveStars();renderA();renderB();\n'
     "  if(DETPATH===p)document.getElementById('detstar').textContent=T(isStar(p)?'v2.unstar':'v2.star');\n"
     '}\n'
+    'var PREVIEW_URL=null;\n'
+    'function previewTag(ext,url){\n'
+    '  if([\'png\',\'jpg\',\'jpeg\',\'gif\',\'bmp\',\'webp\',\'svg\'].indexOf(ext)>=0)return \'<img src="\'+url+\'" alt="preview">\';\n'
+    '  if(ext===\'pdf\')return \'<embed src="\'+url+\'" type="application/pdf">\';\n'
+    '  if([\'mp4\',\'webm\',\'ogg\',\'mov\',\'m4v\'].indexOf(ext)>=0)return \'<video src="\'+url+\'" controls></video>\';\n'
+    "  return '';\n"
+    '}\n'
     'function previewHTML(p,name){\n'
     "  var ext=(name.split('.').pop()||'').toLowerCase(),u='/api/preview?path='+encodeURIComponent(p);\n"
-    '  if([\'png\',\'jpg\',\'jpeg\',\'gif\',\'bmp\',\'webp\',\'svg\'].indexOf(ext)>=0)return \'<img src="\'+u+\'" alt="preview">\';\n'
-    '  if(ext===\'pdf\')return \'<embed src="\'+u+\'" type="application/pdf">\';\n'
-    '  if([\'mp4\',\'webm\',\'ogg\',\'mov\',\'m4v\'].indexOf(ext)>=0)return \'<video src="\'+u+\'" controls></video>\';\n'
-    '  return \'<div class="hint">\'+esc(T(\'v2.preview_none\'))+\'</div>\';\n'
+    "  if(!previewTag(ext,''))return '<div class=\"hint\">'+esc(T('v2.preview_none'))+'</div>';\n"
+    '  if(PREVIEW_URL){try{URL.revokeObjectURL(PREVIEW_URL)}catch(e){}PREVIEW_URL=null}\n'
+    '  API(u,{headers:authHeaders()}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){\n'
+    "    PREVIEW_URL=URL.createObjectURL(b);var el=document.getElementById('prevbox');\n"
+    '    if(el)el.innerHTML=previewTag(ext,PREVIEW_URL);\n'
+    "  }).catch(function(){var el=document.getElementById('prevbox');if(el)el.innerHTML='<div class=\"hint\">'+esc(T('v2.preview_none'))+'</div>'});\n"
+    "  return '<div id=\"prevbox\" class=\"hint\">'+esc(T('v2.preview_none'))+'</div>';\n"
     '}\n'
     'function openDetail(x){\n'
     '  DETPATH=x.path;\n'

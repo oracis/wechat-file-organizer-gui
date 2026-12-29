@@ -243,7 +243,7 @@ class TestUndoApi(unittest.TestCase):
             m.record_archive(src, dst)
             st, _hd, _body = sb.http("/api/archive/undo",
                                      raw=json.dumps({"paths": [dst]}),
-                                     headers={"Cookie": "wfom_session=wrong"})
+                                     headers={"X-Session-Token": "wrong"})
             self.assertEqual(st, 401)
             st, d = sb.api("/api/archive/undo", {"paths": [dst]})
             self.assertEqual(st, 200)

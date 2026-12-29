@@ -117,12 +117,8 @@ def clear_access_token(token=None):
         pass
 
 
-def _cookie_token(header):
-    for part in (header or "").split(";"):
-        k, _, v = part.strip().partition("=")
-        if k == "wfom_session":
-            return v.strip()
-    return ""
+# 会话凭据只经 X-Session-Token 请求头传递（配合 sessionStorage 按 origin 含端口隔离），
+# 不再使用跨回环端口共享的 Cookie，彻底阻断同机其他端口服务收到 bearer 凭据。
 
 
 # ---- 高危操作实现级二次确认（永久清空回收站 / 保险箱条目删除）----
@@ -2442,15 +2438,59 @@ def _protected_source_roots():
     return pathguard.source_roots(CFG)
 
 
+TRASH_FILES_SUBDIR = "files"
+TRASH_META_NAME = "meta.json"
+
+
+def _trash_payload_root(box, meta=None):
+    """载荷目录：新条目固定为 box/files；旧条目（无 layout）兼容 box 根。"""
+    if isinstance(meta, dict) and meta.get("layout") == "files":
+        return os.path.join(box, TRASH_FILES_SUBDIR)
+    return box
+
+
+def _trash_stored_ok(src, box, meta):
+    """校验回收站载荷路径：必须位于该条目的载荷目录内，且绝不是元数据文件。"""
+    if not isinstance(src, str) or not src:
+        return False, "invalid_payload"
+    payload = _trash_payload_root(box, meta)
+    ok_in, why_in = pathguard.guard_inside(src, payload)
+    if not ok_in:
+        return False, why_in or "outside_payload"
+    meta_c = pathguard.canonical(os.path.join(box, TRASH_META_NAME))
+    src_c = pathguard.canonical(src)
+    if meta_c and src_c and os.path.normcase(meta_c) == os.path.normcase(src_c):
+        return False, "meta_is_reserved"
+    return pathguard.guard_file(src, (TRASH_DIR,), ())
+
+
+def _rollback_trash_moves(moved, allowed, denied):
+    """元数据独占创建失败时回滚已移动的载荷，避免原始副本丢失。"""
+    for x in reversed(moved):
+        src, dst = x.get("stored", ""), x.get("orig", "")
+        ok_src, _ = pathguard.guard_file(src, (TRASH_DIR,), ())
+        ok_dst, _ = pathguard.guard_destination(dst, allowed, denied)
+        if ok_src and ok_dst and os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                shutil.move(src, dst)
+            except OSError:
+                pass
+
+
 def app_trash_add(paths, reason=""):
-    """移入应用内回收站：仅接受归档副本/应用自有文件，拒绝微信源文件。"""
+    """移入应用内回收站：仅接受归档副本/应用自有文件，拒绝微信源文件。
+
+    载荷统一存入 box/files/ 并使用序号前缀唯一命名，meta.json 由本应用独占创建，
+    因此名为 meta.json 的归档副本或同批重名文件都不会覆盖回收站元数据。
+    """
     _ensure_dirs()
     tid = datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
     box = os.path.join(TRASH_DIR, tid)
-    os.makedirs(box, exist_ok=True)
+    payload = os.path.join(box, TRASH_FILES_SUBDIR)
+    os.makedirs(payload, exist_ok=True)
     allowed, denied = _archive_roots(), _protected_source_roots()
     moved, failed = [], []
-    for p in paths:
+    for idx, p in enumerate(paths, 1):
         ok, why = pathguard.guard_file(p, allowed, denied)
         if not ok:
             if isinstance(p, str) and os.path.isfile(p):
@@ -2458,25 +2498,38 @@ def app_trash_add(paths, reason=""):
             continue
         try:
             size = os.path.getsize(p)
-            dst = os.path.join(box, os.path.basename(p))
-            i = 1
-            while os.path.exists(dst):
-                base, ext = os.path.splitext(os.path.basename(p))
-                dst = os.path.join(box, f"{base} ({i}){ext}")
-                i += 1
-            ok_dst, why_dst = pathguard.guard_inside(dst, TRASH_DIR)
+            name = os.path.basename(p)
+            if name in ("", ".", "..") or len(name) > 200:
+                failed.append({"path": p, "error": "invalid_name"})
+                continue
+            stored_name = f"{idx:04d}_{name}"
+            dst = os.path.join(payload, stored_name)
+            n = 1
+            while os.path.lexists(dst):
+                dst = os.path.join(payload, f"{idx:04d}_{n}_{name}")
+                n += 1
+            ok_dst, why_dst = pathguard.guard_inside(dst, payload)
+            if not ok_dst:
+                ok_dst, why_dst = pathguard.guard_inside(dst, TRASH_DIR)
             if not ok_dst:
                 failed.append({"path": p, "error": why_dst})
                 continue
             shutil.move(p, dst)
-            moved.append({"orig": p, "stored": dst,
-                          "name": os.path.basename(p), "size": size})
+            moved.append({"orig": p, "stored": dst, "name": name,
+                          "stored_name": os.path.basename(dst), "size": size})
         except Exception as e:
             failed.append({"path": p, "error": str(e)})
     meta = {"id": tid, "time": datetime.now().isoformat(timespec="seconds"),
-            "reason": reason, "files": moved, "failed": failed}
-    with open(os.path.join(box, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+            "layout": "files", "reason": reason, "files": moved, "failed": failed}
+    meta_path = os.path.join(box, TRASH_META_NAME)
+    try:
+        fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        _rollback_trash_moves(moved, allowed, denied)
+        failed.append({"path": meta_path, "error": f"meta_exclusive_create: {e}"})
+        return {"ok": False, "n": 0, "failed": failed, "id": tid, "files": []}
     write_report("trash", moved, failed, {"reason": reason, "id": tid})
     return {"ok": not failed, "n": len(moved), "failed": failed,
             "id": tid, "files": moved}
@@ -2502,7 +2555,7 @@ def _load_trash_meta(tid):
         if os.path.islink(box) or not pathguard.guard_inside(box, TRASH_DIR)[0]:
             return None, None
         real_box = pathguard.canonical(box)
-        meta = os.path.join(real_box, "meta.json")
+        meta = os.path.join(real_box, TRASH_META_NAME)
         if (os.path.islink(meta)
                 or not pathguard.guard_inside(meta, real_box)[0]
                 or not pathguard.guard_inside(meta, TRASH_DIR)[0]
@@ -2510,7 +2563,15 @@ def _load_trash_meta(tid):
             return None, None
         with open(meta, encoding="utf-8") as f:
             d = json.load(f)
-        return (d, real_box) if isinstance(d, dict) else (None, None)
+        if not isinstance(d, dict):
+            return None, None
+        if d.get("layout") == "files":
+            payload = os.path.join(real_box, TRASH_FILES_SUBDIR)
+            if (os.path.islink(payload)
+                    or not pathguard.guard_inside(payload, real_box)[0]
+                    or not os.path.isdir(payload)):
+                return None, None
+        return d, real_box
     except (OSError, ValueError):
         return None, None
 
@@ -2554,10 +2615,12 @@ def app_trash_restore(tids):
         if not ok_box:
             failed.append({"path": box, "error": why_box})
             continue
+        before_failures = len(failed)
         ok_items = []
+        restored_stored = set()
         for x in meta.get("files", []):
             src, dst = x.get("stored", ""), x.get("orig", "")
-            ok_src, why_src = pathguard.guard_file(src, (TRASH_DIR,), ())
+            ok_src, why_src = _trash_stored_ok(src, box, meta)
             if not ok_src:
                 failed.append({"path": src, "error": why_src})
                 continue
@@ -2579,14 +2642,27 @@ def app_trash_restore(tids):
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.move(src, target)
+                restored_stored.add(os.path.normcase(
+                    pathguard.canonical(src) or src))
                 ok_items.append({"orig": dst, "restored_to": target,
                                  "name": x.get("name", ""), "size": x.get("size", 0)})
             except Exception as e:
                 failed.append({"path": dst, "error": str(e)})
-        meta_path = os.path.join(box, "meta.json")
-        if (not os.path.islink(meta_path)
-                and pathguard.guard_inside(meta_path, box)[0]):
-            os.remove(meta_path)
+        meta_path = os.path.join(box, TRASH_META_NAME)
+        if len(failed) == before_failures:
+            if (not os.path.islink(meta_path)
+                    and pathguard.guard_inside(meta_path, box)[0]):
+                os.remove(meta_path)
+        elif restored_stored:
+            # 部分恢复成功：仅从元数据中移除已恢复载荷，拒绝项保留现场供排查/重试
+            meta["files"] = [
+                x for x in meta.get("files", [])
+                if os.path.normcase(pathguard.canonical(x.get("stored", ""))
+                                    or x.get("stored", "")) not in restored_stored]
+            if (not os.path.islink(meta_path)
+                    and pathguard.guard_inside(meta_path, box)[0]):
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(meta, f, ensure_ascii=False, indent=2)
         write_report("restore", ok_items, failed, {"id": tid})
         restored.extend(ok_items)
     return {"ok": not failed, "n": len(restored), "failed": failed}
@@ -2606,9 +2682,10 @@ def app_trash_purge(tids, confirm_token=None):
         if not ok_box:
             failed.append({"path": box, "error": why_box})
             continue
+        before_failures = len(failed)
         for x in meta.get("files", []):
             p = x.get("stored", "")
-            ok_p, why_p = pathguard.guard_file(p, (TRASH_DIR,), ())
+            ok_p, why_p = _trash_stored_ok(p, box, meta)
             if not ok_p:
                 failed.append({"path": p, "error": why_p})
                 continue
@@ -2619,10 +2696,12 @@ def app_trash_purge(tids, confirm_token=None):
                                 "orig": x.get("orig", "")})
             except Exception as e:
                 failed.append({"path": p, "error": str(e)})
-        try:
-            shutil.rmtree(box, ignore_errors=True)
-        except Exception:
-            pass
+        # 仅当本条目全部载荷清除成功时才回收目录与元数据，拒绝时保留现场
+        if len(failed) == before_failures:
+            try:
+                shutil.rmtree(box, ignore_errors=True)
+            except Exception:
+                pass
     write_report("purge", removed, failed)
     return {"ok": not failed, "n": len(removed), "failed": failed}
 
@@ -4333,12 +4412,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _session_ok(self):
-        """Cookie 中的会话令牌是否匹配（常量时间比较）。"""
-        got = _cookie_token(self.headers.get("Cookie"))
+        """X-Session-Token 请求头中的会话令牌是否匹配（常量时间比较）。"""
+        got = self.headers.get("X-Session-Token") or ""
         return bool(got) and hmac.compare_digest(got, ACCESS_TOKEN)
 
     def _access_ok(self):
-        """Cookie 或引导用 ?token= 是否匹配；健康检查端点不需要。"""
+        """X-Session-Token 或引导用 ?token= 是否匹配；健康检查端点不需要。"""
         if self._session_ok():
             return True
         qs = parse_qs(urlparse(self.path).query)
@@ -4394,28 +4473,25 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
         supplied = (qs.get("token") or [""])[0]
-        # 首次访问：?token=... → 写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌
-        if (supplied and not self._session_ok()
-                and hmac.compare_digest(supplied, ACCESS_TOKEN)):
-            if not self.guard():
-                return
-            loc = path
-            rest = [(k, v) for k, vs in qs.items() if k != "token" for v in vs]
-            if rest:
-                loc += "?" + urlencode(rest)
-            self.send_response(302)
-            self.send_header("Set-Cookie",
-                             "wfom_session=%s; HttpOnly; SameSite=Strict; Path=/" % ACCESS_TOKEN)
-            self.send_header("Location", loc)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
         if not self.guard():
             return
         if path == "/api/health":
             return self.send_json({"ok": True, "service": "wechat-file-organizer"})
         if path == "/" or path == "/index.html":
-            html = HTML.replace("__DESTJS__", json.dumps(dest_dir(), ensure_ascii=False))
+            # 首次访问 ?token=...：仅写入本 origin 的 sessionStorage 并清除地址栏令牌，
+            # 不设置任何 Cookie，避免凭据被同机其他回环端口的服务自动接收。
+            session_js = ""
+            if supplied and hmac.compare_digest(supplied, ACCESS_TOKEN):
+                loc = path
+                rest = [(k, v) for k, vs in qs.items() if k != "token" for v in vs]
+                if rest:
+                    loc += "?" + urlencode(rest)
+                session_js = (
+                    "try{sessionStorage.setItem('wfom_session',%s)}catch(e){};"
+                    "try{history.replaceState(null,'',%s)}catch(e){};" %
+                    (json.dumps(ACCESS_TOKEN), json.dumps(loc)))
+            html = HTML.replace("__SESSIONJS__", session_js)
+            html = html.replace("__DESTJS__", json.dumps(dest_dir(), ensure_ascii=False))
             html = html.replace("__BACKUPROOTJS__", json.dumps(BACKUP_DIR, ensure_ascii=False))
             html = html.replace("__CSRFJS__", json.dumps(CSRF_TOKEN))
             html = html.replace("__DEST__", dest_dir().replace("&", "&amp;").replace("<", "&lt;"))

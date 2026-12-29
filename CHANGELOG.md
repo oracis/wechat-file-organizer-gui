@@ -12,6 +12,11 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.13 消除 ClawHub 2.12.12 细项 confirmed 两处缺口与 T09 跨端口会话凭据暴露**：按细项报告收口回收站元数据隔离、命令行复制后源对象复核与回环认证通道。
+  - **SDI-1 应用回收站载荷与元数据隔离**：`app_trash_add()` 将载荷统一移入 `box/files/` 并以序号前缀唯一命名，`box/meta.json` 改用 `O_CREAT|O_EXCL` 独占创建（失败则回滚已移动载荷）；名为 `meta.json` 的归档副本及同批重名文件不再截断元数据。`_load_trash_meta()` 校验 `files/` 目录非链接；`app_trash_restore()` / `app_trash_purge()` 经 `_trash_stored_ok()` 仅放行载荷目录内文件且拒绝元数据文件本身，拒绝时保留现场不删除条目元数据，部分恢复成功时重写剩余条目。
+  - **SDI-4 命令行源身份与内容复核**：`organize.py` 新增 `_file_identity()` / `_exclusive_copy_from_handle()`，从打开的源文件句柄读取并计算 sha256、记录 `(st_dev, st_ino, st_size, st_mtime_ns)`；复制后与回收前双重复核源身份和内容摘要，任一变化即保留源、报告 `source_changed_skip_recycle` 并跳过清理，兑现「绝不回收被替换过的路径」。
+  - **T09 移除跨端口共享会话 Cookie**：服务端不再下发或接受 `wfom_session` Cookie，改用 `sessionStorage`（按 origin 含端口隔离）+ `X-Session-Token` 请求头；`?token=` 引导仅写入本 origin 的 `sessionStorage` 并清除地址栏令牌；前端接口、预览与报表下载统一走 `authHeaders()` 带请求头取 blob，杜绝直链端点绕过。
+  - 新增 `test_34_21213_final.py` 9 例，更新 `test_04_trash.py` 2 例与 `test_07_http.py` bootstrap 契约，全量测试 **561 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.12 消除 ClawHub 2.12.11 细项 confirmed 两处缺口**：RA2 三条 `plist` 触发的 Session Persistence 误报已彻底清零；LP1 从 `web_app.py` 转移到内置回环 HTTP 服务的 `wechat_manager.py`（`http.server` / socket 就绪探测 / `http://127.0.0.1` 地址，平台 LLM 复核 disagreed 0.97，属本地 Web 能力声明误报，不为规避静态规则混淆必需代码）。本轮收口两条 confirmed 缺口并移除一处额外永久删除路径。
   - **macOS 可信根补齐**：`organize.py` 的 `discover_accounts()`、`_is_recognized_wechat_source()`、`authorized_receive_roots()` 与 `add()` 统一要求候选落在独立可信微信根内，修复 macOS 分支仅凭 `Message/MessageTemp/File` 目录结构即可通过来源校验的缺口；合法 macOS 沙盒目录仍由平台标准位置/客户端配置/外部显式声明放行。
   - **应用回收站精确授权**：`_archive_roots()` 不再向 `pathguard.authorized_roots()` 传入整个 `BACKUP_DIR` 与 `SHARE_DIR`，改为归档目录、应用自有目录、精确注册备份任务目录与精确分享 ZIP 文件；`_registered_share_files(require_exists=False)` 供恢复分支按精确原路径放行已登记 ZIP，`app_trash_restore()` 逐条复核精确登记与受保护微信源，篡改元数据指向未登记分享 ZIP 一律拒绝。

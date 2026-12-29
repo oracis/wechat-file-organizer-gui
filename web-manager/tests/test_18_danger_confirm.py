@@ -48,7 +48,8 @@ class TestDangerConfirmCore(unittest.TestCase):
             res = m.app_trash_purge([tid])
             self.assertFalse(res["ok"])
             self.assertTrue(res.get("need_confirm"))
-            self.assertTrue(os.path.isfile(os.path.join(m.TRASH_DIR, tid, "secret.pdf")))
+            self.assertTrue(os.path.isfile(os.path.join(
+                m.TRASH_DIR, tid, "files", "0001_secret.pdf")))
             tok = m.issue_danger_confirm("trash_purge", [tid])
             res = m.app_trash_purge([tid], tok)
             self.assertTrue(res["ok"])
@@ -120,7 +121,7 @@ class TestDangerConfirmHTTP(unittest.TestCase):
             sb.start_server()
             body = json.dumps({"action": "vault_delete", "key": "fid"}).encode("utf-8")
             st, _hd, _resp = sb.http("/api/danger/confirm", raw=body,
-                                     headers={"Cookie": "wfom_session=wrong"})
+                                     headers={"X-Session-Token": "wrong"})
             self.assertEqual(st, 401)
             st, _hd, _resp = sb.http("/api/danger/confirm", raw=body,
                                      headers={"X-CSRF-Token": "wrong"})

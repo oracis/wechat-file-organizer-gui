@@ -33,7 +33,9 @@ class TestTrashAdd(unittest.TestCase):
             res = m.app_trash_add([a, b])
             self.assertEqual(res["n"], 2)
             box = os.path.join(m.TRASH_DIR, res["id"])
-            self.assertEqual(sorted(os.listdir(box)), ["a (1).pdf", "a.pdf", "meta.json"])
+            self.assertEqual(sorted(os.listdir(box)), ["files", "meta.json"])
+            self.assertEqual(sorted(os.listdir(os.path.join(box, "files"))),
+                             ["0001_a.pdf", "0002_a.pdf"])
 
     def test_invalid_paths_ignored(self):
         with Sandbox() as sb:
@@ -109,7 +111,7 @@ class TestTrashListAndPurge(unittest.TestCase):
         with Sandbox() as sb:
             p = sb.mkfile("a.pdf", b"AAA", base=sb.dest)
             tid = m.app_trash_add([p])["id"]
-            stored = os.path.join(m.TRASH_DIR, tid, "a.pdf")
+            stored = os.path.join(m.TRASH_DIR, tid, "files", "0001_a.pdf")
             self.assertFalse(m.app_trash_purge([tid])["ok"])
             tok = m.issue_danger_confirm("trash_purge", [tid])
             res = m.app_trash_purge([tid], tok)

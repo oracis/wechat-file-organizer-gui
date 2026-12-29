@@ -831,8 +831,15 @@ _JS_V2_P9 = (
     'ned,m:d.found}));\n'
     '  },done);\n'
     '};\n'
-    "document.getElementById('invreport').onclick=function(){window.location.href='/api/invoice/report'};\n"
-    "document.getElementById('invledgercsv').onclick=function(){window.location.href='/api/invoice/ledger.csv'};\n"
+    'function downloadAPI(u,fn){\n'
+    '  API(u,{headers:authHeaders()}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){\n'
+    "    var a=document.createElement('a'),url=URL.createObjectURL(b);\n"
+    '    a.href=url;a.download=fn;document.body.appendChild(a);a.click();\n'
+    '    setTimeout(function(){try{URL.revokeObjectURL(url)}catch(e){}a.remove()},1500);\n'
+    "  }).catch(function(){toast(T('web.err_request'))});\n"
+    '}\n'
+    "document.getElementById('invreport').onclick=function(){downloadAPI('/api/invoice/report','invoice-report.html')};\n"
+    "document.getElementById('invledgercsv').onclick=function(){downloadAPI('/api/invoice/ledger.csv','ledger.csv')};\n"
     "document.getElementById('invclear').onclick=function(){\n"
     "  if(!confirm(T('v2.inv_clear_confirm')))return;\n"
     "  post('/api/invoice/clear',{},function(d){if(d.ok){INVSEL.clear();setInvoiceLedger({items:[]})}});\n"

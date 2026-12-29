@@ -217,8 +217,8 @@ class Sandbox:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body,
                                      method=method or ("POST" if body is not None else "GET"))
-        # v2.9.1：回环服务要求会话令牌；测试默认携带有效 Cookie
-        req.add_header("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
+        # v2.9.1：回环服务要求会话令牌；测试默认携带有效 X-Session-Token 请求头
+        req.add_header("X-Session-Token", m.ACCESS_TOKEN)
         if body is not None:
             req.add_header("Content-Type", "application/json")
             req.add_header("X-CSRF-Token", m.CSRF_TOKEN)

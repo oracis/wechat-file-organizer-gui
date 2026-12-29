@@ -473,17 +473,23 @@ class TestSameOriginGuard(HttpCase):
 
     def raw(self, method, path, headers, body=b"", auth=True):
         import http.client
-        c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
-        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
-        if auth and not any(k.lower() == "cookie" for k in headers):
-            c.putheader("Cookie", "wfom_session=" + m.ACCESS_TOKEN)
-        for k, v in headers.items():
-            c.putheader(k, v)
-        c.endheaders(body)
-        r = c.getresponse()
-        data = r.read()
-        c.close()
-        return r.status, data
+        # Windows 回环偶发 WinError 10053（连接被本机软件中止），重试以排除环境噪声
+        for attempt in range(3):
+            c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
+            try:
+                c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+                if auth and not any(k.lower() == "x-session-token" for k in headers):
+                    c.putheader("X-Session-Token", m.ACCESS_TOKEN)
+                for k, v in headers.items():
+                    c.putheader(k, v)
+                c.endheaders(body)
+                r = c.getresponse()
+                return r.status, r.read()
+            except (ConnectionAbortedError, ConnectionResetError):
+                if attempt == 2:
+                    raise
+            finally:
+                c.close()
 
     def test_page_carries_csrf_and_frontend_sends_it(self):
         st, _hd, body = self.sb.http("/")
@@ -596,7 +602,7 @@ class TestSameOriginGuard(HttpCase):
     def test_wrong_token_rejected(self):
         st, _b = self.raw("GET", "/api/files", {
             "Host": "127.0.0.1:%d" % self.sb.port,
-            "Cookie": "wfom_session=forged",
+            "X-Session-Token": "forged",
         }, auth=False)
         self.assertEqual(st, 401)
         st, _b = self.raw("GET", "/api/files?token=forged", {
@@ -604,7 +610,7 @@ class TestSameOriginGuard(HttpCase):
         }, auth=False)
         self.assertEqual(st, 401)
 
-    def test_bootstrap_token_sets_httponly_cookie_and_redirects(self):
+    def test_bootstrap_token_uses_sessionstorage_without_cookie(self):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.sb.port, timeout=30)
         c.putrequest("GET", "/?token=" + m.ACCESS_TOKEN,
@@ -612,15 +618,20 @@ class TestSameOriginGuard(HttpCase):
         c.putheader("Host", "127.0.0.1:%d" % self.sb.port)
         c.endheaders()
         r = c.getresponse()
-        r.read()
+        body = r.read().decode("utf-8")
         hd = {k.lower(): v for k, v in r.getheaders()}
         c.close()
-        self.assertEqual(r.status, 302)
-        self.assertEqual(hd.get("location"), "/")
-        sc = hd.get("set-cookie", "")
-        self.assertIn("wfom_session=" + m.ACCESS_TOKEN, sc)
-        self.assertIn("HttpOnly", sc)
-        self.assertIn("SameSite=Strict", sc)
+        self.assertEqual(r.status, 200)
+        self.assertNotIn("set-cookie", hd)
+        self.assertIn("sessionStorage.setItem('wfom_session',", body)
+        self.assertIn("history.replaceState(null,'',", body)
+        self.assertIn("'X-Session-Token':TOKEN", body)
+        # 跨端口共享的 Cookie 不再被认证逻辑接受
+        st_cookie, _ = self.raw("GET", "/api/files", {
+            "Host": "127.0.0.1:%d" % self.sb.port,
+            "Cookie": "wfom_session=" + m.ACCESS_TOKEN,
+        }, auth=False)
+        self.assertEqual(st_cookie, 401)
 
     def test_token_file_saved_private_and_cleared(self):
         import stat

@@ -282,7 +282,7 @@ class TestReimbursementApi(unittest.TestCase):
         with Sandbox() as sb:
             sb.start_server()
             st, _hd, _body = sb.http("/api/invoice/ledger",
-                                     headers={"Cookie": "wfom_session=wrong"})
+                                     headers={"X-Session-Token": "wrong"})
             self.assertEqual(st, 401)
 
 
