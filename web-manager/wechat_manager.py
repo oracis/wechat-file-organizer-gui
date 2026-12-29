@@ -508,6 +508,60 @@ def _no_symlink_components(path):
         return False
 
 
+def _protected_wechat_roots():
+    """受保护的微信数据根：独立可信根 + 已探测源根 + 精确接收子目录。
+
+    用于归档迁移、打包等双向排除，确保原微信文件在任一方向都不会被
+    当作归档目标或打包输入；判不准时由调用方 fail-closed。
+    """
+    out = []
+
+    def add(p):
+        c = pathguard.canonical(p)
+        if c and c not in out:
+            out.append(c)
+
+    bases = []
+    for p in _trusted_wechat_roots() + detect_sources() + all_source_roots():
+        if p and p not in bases:
+            bases.append(p)
+    for p in bases:
+        add(p)
+        for rr in wechat_receive_roots(p):
+            add(rr)
+        for rel in (("msg", "file"), ("FileStorage", "File"),
+                    ("Message", "MessageTemp", "File")):
+            cand = os.path.join(p, *rel)
+            if os.path.isdir(cand) and not pathguard._has_reparse_segment(cand):
+                add(cand)
+    return out
+
+
+def _within_protected_wechat(path):
+    """canonical 路径是否等于或位于任一受保护微信根之内。"""
+    c = pathguard.canonical(path)
+    if not c:
+        return False
+    try:
+        return any(pathguard.is_same_or_within(c, r)
+                   for r in _protected_wechat_roots())
+    except (OSError, ValueError):
+        return True
+
+
+def _overlaps_protected_wechat(path):
+    """目录与受保护微信根在任一方向重叠（同指、包含或被包含）即拒绝。"""
+    c = pathguard.canonical(path)
+    if not c or c.startswith("\\\\") or c.startswith("//"):
+        return True
+    try:
+        return any(pathguard.is_same_or_within(c, r)
+                   or pathguard.is_same_or_within(r, c)
+                   for r in _protected_wechat_roots())
+    except (OSError, ValueError):
+        return True
+
+
 def validate_new_dest(raw):
     """校验用户输入的新归类目录，返回 (规范路径, 错误串)。"""
     if not isinstance(raw, str) or not raw.strip():
@@ -533,10 +587,9 @@ def validate_new_dest(raw):
     for b in banned:
         if low.rstrip("\\") == b.rstrip("\\"):
             return None, i18n.t("web.err_home")
-    # 不能设为微信源目录本身
-    for root in detect_sources():
-        if low.rstrip("\\") == os.path.abspath(root).lower().rstrip("\\"):
-            return None, i18n.t("web.err_source")
+    # 不能与受保护微信根及其接收子目录有任何方向的重叠
+    if _overlaps_protected_wechat(p):
+        return None, i18n.t("web.err_source")
     if not _no_symlink_components(p):
         return None, i18n.t("web.err_invalid_path")
     return p, None
@@ -548,6 +601,8 @@ def migrate_dest(new_dir):
     new = os.path.abspath(new_dir)
     if not _no_symlink_components(new) or pathguard.is_network_path(new):
         return {"ok": False, "moved": 0, "skipped": 0, "errors": ["invalid_dest"]}
+    if _overlaps_protected_wechat(new) or _overlaps_protected_wechat(old):
+        return {"ok": False, "moved": 0, "skipped": 0, "errors": ["source_protected"]}
     old_real, new_real = os.path.realpath(old), os.path.realpath(new)
     files = []
     for dp, ds, fs in os.walk(old) if os.path.isdir(old) else []:
@@ -560,6 +615,9 @@ def migrate_dest(new_dir):
     try:
         os.makedirs(new, exist_ok=True)
         for rel, src in files:
+            if _within_protected_wechat(src):
+                errors.append(f"{rel}: source_protected")
+                continue
             ok_s, reason_s = pathguard.guard_file(src, [old_real], ())
             if not ok_s:
                 errors.append(f"{rel}: {reason_s}")
@@ -1610,7 +1668,11 @@ def invoice_pack(paths=None, month="", title="", password="",
                   and not x.get("dup_of")
                   and (x.get("amount") or 0) > 0
                   and (not month or x.get("month") == month)]
-    valid = [x for x in picked if _in_archive(x.get("path"))]
+    # 台账条目不等于授权：逐条独立复核当前归档根、输入授权与受保护微信源
+    valid = [x for x in picked
+             if _in_archive(x.get("path"))
+             and not _within_protected_wechat(x["path"])
+             and _guard_input(x["path"])[0]]
     if not valid:
         return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
     truncated = len(valid) > 500
@@ -1678,8 +1740,8 @@ def _app_roots():
     配置文件 CONFIG_PATH、备份索引等单文件由模块按精确路径单独读写，
     绝不把 os.path.dirname(CONFIG_PATH)（即用户家目录）纳入目录授权根。
     """
-    # BACKUP_DIR 不整体授权：仅 _registered_backup_roots() 登记的精确任务目录放行
-    roots = [TRASH_DIR, SHARE_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]
+    # BACKUP_DIR / SHARE_DIR 不整体授权：分别只认精确任务目录与 _registered_share_files()
+    roots = [TRASH_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]
     out = []
     for p in roots:
         c = pathguard.canonical(p)
@@ -1688,8 +1750,61 @@ def _app_roots():
     return out
 
 
+def _mac_client_wechat_roots():
+    """macOS：经 CoreFoundation 只读查询微信客户端偏好中的数据根（不写盘）。"""
+    out = []
+    try:
+        import ctypes
+        cf = ctypes.CDLL(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFStringCreateWithCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFPreferencesCopyAppValue.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFPreferencesCopyAppValue.restype = ctypes.c_void_p
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFGetTypeID.restype = ctypes.c_uint64
+        cf.CFStringGetTypeID.restype = ctypes.c_uint64
+        cf.CFStringGetCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+        enc = 0x08000100  # kCFStringEncodingUTF8
+        app = cf.CFStringCreateWithCString(None, b"com.tencent.xinWeChat", enc)
+        if not app:
+            return out
+        try:
+            for key in (b"FileSavePath", b"WeChatFilesPath"):
+                k = cf.CFStringCreateWithCString(None, key, enc)
+                if not k:
+                    continue
+                try:
+                    val = cf.CFPreferencesCopyAppValue(k, app)
+                    if not val:
+                        continue
+                    try:
+                        if cf.CFGetTypeID(val) != cf.CFStringGetTypeID():
+                            continue
+                        buf = ctypes.create_string_buffer(4096)
+                        if cf.CFStringGetCString(val, buf, len(buf), enc):
+                            s = buf.value.decode("utf-8", "replace")
+                            if s:
+                                out.append(s)
+                    finally:
+                        cf.CFRelease(val)
+                finally:
+                    cf.CFRelease(k)
+        finally:
+            cf.CFRelease(app)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
 def _client_configured_wechat_roots():
-    """只读微信客户端自身配置中声明的数据根（不执行外部命令、不联网）。"""
+    """只读微信客户端自身配置中声明的数据根（不执行外部命令、不联网、不写盘）。"""
     out = []
     if os.name == "nt":
         try:
@@ -1705,19 +1820,7 @@ def _client_configured_wechat_roots():
         except (ImportError, ValueError):
             pass
     elif sys.platform == "darwin":
-        try:
-            import plistlib
-            pref = os.path.join(os.path.expanduser("~"), "Library",
-                                "Preferences", "com.tencent.xinWeChat.plist")
-            if os.path.isfile(pref):
-                with open(pref, "rb") as f:
-                    data = plistlib.load(f)
-                for key in ("FileSavePath", "WeChatFilesPath"):
-                    val = data.get(key) if isinstance(data, dict) else None
-                    if isinstance(val, str) and val:
-                        out.append(val)
-        except (OSError, ValueError, ImportError):
-            pass
+        out.extend(_mac_client_wechat_roots())
     return out
 
 
@@ -3482,12 +3585,13 @@ def is_safe_preview(path):
 
 def _in_archive(path):
     """保险箱 / 打包分享只接受归档目录内的副本：源目录文件不加密、不打包、不移动。
-    用 realpath 比较，归档目录内指向外部的符号链接也会被拒绝。"""
+    用 realpath + 尊重文件系统大小写语义的包含判定，拒绝大小写不同的兄弟目录
+    与指向外部的符号链接。"""
     if not isinstance(path, str) or not os.path.isfile(path):
         return False
-    ap = os.path.realpath(path)
-    base = os.path.realpath(dest_dir())
-    return ap.lower().startswith(base.lower() + os.sep)
+    ap = pathguard.canonical(path)
+    base = pathguard.canonical(dest_dir())
+    return bool(ap and base and pathguard.is_within(ap, base))
 
 
 _EXECUTABLE_EXTS = frozenset(
@@ -3674,6 +3778,10 @@ def _within_authorized_open(path):
     if not c or pathguard.is_network_path(path):
         return False
     if c in [pathguard.canonical(x) for x in _vault().opened_paths()]:
+        return True
+    # 仅放行打开分享目录本身（查看已登记 ZIP 的 UI 动作）；
+    # 目录及其中的未登记文件绝不进入 _input_roots() 的读写授权。
+    if c == pathguard.canonical(SHARE_DIR):
         return True
     return any(pathguard.is_same_or_within(c, r) for r in _input_roots())
 

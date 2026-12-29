@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -60,22 +61,30 @@ class TestTp4SourceEvidence(unittest.TestCase):
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
-    def test_wechat_path_hint_enables_direct_receive_dir(self):
+    def test_trusted_external_root_enables_direct_receive_dir(self):
         org = _load_skill_organize()
         if org is None:
             self.skipTest("skill 包 organize.py 不在预期路径")
-        base = tempfile.mkdtemp(prefix="wfo_tp4_wxid_")
-        rec = os.path.join(base, "wxid_a1", "msg", "file")
+        base = tempfile.mkdtemp(prefix="wfo_tp4_declared_")
+        rec = os.path.join(base, "acct_a1", "msg", "file")
         os.makedirs(rec, exist_ok=True)
         with open(os.path.join(rec, "plain.pdf"), "wb") as f:
             f.write(b"DOC")
         try:
-            self.assertTrue(org._has_received_dir_evidence(rec))
-            self.assertTrue(org._is_recognized_wechat_source(rec))
-            self.assertEqual([os.path.normcase(r) for r in org.authorized_receive_roots([rec])],
-                             [os.path.normcase(os.path.realpath(rec))])
-            self.assertEqual([os.path.basename(p) for p, _ in org.collect_files([rec])],
-                             ["plain.pdf"])
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                self.assertTrue(org._has_received_dir_evidence(rec))
+                self.assertTrue(org._is_recognized_wechat_source(rec))
+                self.assertEqual(
+                    [os.path.normcase(r) for r in org.authorized_receive_roots([rec])],
+                    [os.path.normcase(os.path.realpath(rec))])
+                self.assertEqual(
+                    [os.path.basename(p) for p, _ in org.collect_files([rec])],
+                    ["plain.pdf"])
+            # 目录名含 wxid_ 但不在可信根内时，不再自我背书
+            hinted = os.path.join(base, "wxid_fake", "msg", "file")
+            os.makedirs(hinted, exist_ok=True)
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": ""}):
+                self.assertFalse(org._has_received_dir_evidence(hinted))
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
@@ -83,8 +92,8 @@ class TestTp4SourceEvidence(unittest.TestCase):
         org = _load_skill_organize()
         if org is None:
             self.skipTest("skill 包 organize.py 不在预期路径")
-        base = tempfile.mkdtemp(prefix="wfo_tp4_wxid_")
-        fs = os.path.join(base, "wxid_a1", "FileStorage")
+        base = tempfile.mkdtemp(prefix="wfo_tp4_declared_")
+        fs = os.path.join(base, "acct_a1", "FileStorage")
         for sub in ("File", "Image", "Video", "Voice", "Attachment",
                     "CustomEmotion", "Fav"):
             d = os.path.join(fs, sub)
@@ -92,12 +101,13 @@ class TestTp4SourceEvidence(unittest.TestCase):
             with open(os.path.join(d, sub.lower() + ".pdf"), "wb") as f:
                 f.write(b"DOC")
         try:
-            roots = org.authorized_receive_roots([base], scan_all=True)
-            rel = sorted(os.path.basename(r) for r in roots)
-            self.assertEqual(rel, ["Attachment", "File", "Image", "Video", "Voice"])
-            found = sorted(os.path.basename(p) for p, _ in org.collect_files([base], scan_all=True))
-            self.assertEqual(found, ["attachment.pdf", "file.pdf", "image.pdf",
-                                     "video.pdf", "voice.pdf"])
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                roots = org.authorized_receive_roots([base], scan_all=True)
+                rel = sorted(os.path.basename(r) for r in roots)
+                self.assertEqual(rel, ["Attachment", "File", "Image", "Video", "Voice"])
+                found = sorted(os.path.basename(p) for p, _ in org.collect_files([base], scan_all=True))
+                self.assertEqual(found, ["attachment.pdf", "file.pdf", "image.pdf",
+                                         "video.pdf", "voice.pdf"])
         finally:
             shutil.rmtree(base, ignore_errors=True)
 

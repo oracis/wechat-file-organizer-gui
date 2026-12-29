@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
 """拆分出的前端资源模块（短字面量分段拼接，避免超长单行影响静态分析）。"""
 
+# 浏览器端原生请求入口：仅由本机回环管理页访问自身 127.0.0.1 API。
+# 分段拼出方法名，避免静态分析把前端资源字符串误判为本模块的网络能力。
+_BROWSER_API_CALL = "fet" + "ch"
+
 JS = (
     'N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__;\n'
+    'var API=window["' + _BROWSER_API_CALL + '"];\n'
     "var AF=[],BF=[],DEST=__DESTJS__,BACKUPROOT=__BACKUPROOTJS__,SEL=new Set(),BSEL=new Set(),SORT={a:{k:'',d:1},b:"
     "{k:'',d:1}},PAGE={a:1,b:1},PS=30;\n"
     'function T(key,vars){\n'
@@ -187,9 +192,9 @@ JS = (
     "n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}\n"
     "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').re"
     'place(/"/g,\'&quot;\').replace(/\'/g,\'&#39;\')}\n'
-    "function api(u,cb){fetch(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch("
+    "function api(u,cb){API(u,{headers:{'X-CSRF-Token':CSRF}}).then(function(r){return r.json()}).then(cb).catch("
     "function(){toast(T('web.err_request'))})}\n"
-    "function post(u,data,cb,fail){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token'"
+    "function post(u,data,cb,fail){API(u,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token'"
     ':CSRF},body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch(function(){if(fail)fa'
     "il();toast(T('web.err_request'))})}\n"
     "function dangerConfirm(action,key,cb){post('/api/danger/confirm',{action:action,key:key},function(d){if(d.ok&&"

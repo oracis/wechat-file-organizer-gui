@@ -212,17 +212,18 @@ class TestSkillOrganizeStrictSource(unittest.TestCase):
             self.skipTest("skill 包 organize.py 不在预期路径")
         base = os.path.join(os.environ.get("TEMP", "/tmp"),
                             "wfo_wx_" + os.urandom(3).hex())
-        rec = os.path.join(base, "wxid_a", "msg", "file")
+        rec = os.path.join(base, "acct_a", "msg", "file")
         os.makedirs(rec, exist_ok=True)
-        os.makedirs(os.path.join(base, "wxid_a", "msg", "attach"), exist_ok=True)
+        os.makedirs(os.path.join(base, "acct_a", "msg", "attach"), exist_ok=True)
         with open(os.path.join(rec, "a.pdf"), "wb") as f:
             f.write(b"OK")
-        with open(os.path.join(base, "wxid_a", "msg", "attach", "b.pdf"), "wb") as f:
+        with open(os.path.join(base, "acct_a", "msg", "attach", "b.pdf"), "wb") as f:
             f.write(b"NO")
         try:
-            self.assertTrue(org._is_recognized_wechat_source(base))
-            files = [p for p, _ in org.collect_files([base])]
-            self.assertEqual([os.path.basename(p) for p in files], ["a.pdf"])
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                self.assertTrue(org._is_recognized_wechat_source(base))
+                files = [p for p, _ in org.collect_files([base])]
+                self.assertEqual([os.path.basename(p) for p in files], ["a.pdf"])
         finally:
             import shutil
             shutil.rmtree(base, ignore_errors=True)

@@ -12,6 +12,12 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.11 消除 ClawHub 2.12.10 细项 confirmed 四处缺口 + LP1/RA2 静态误报**：按 2.12.10 细项报告把「独立可信微信根 + 逐级无链接 + 精确文件授权」对齐到 CLI 与迁移/报销链路，并消解两条误报关键字。
+  - **CLI 侧独立可信根**：`organize.py` 移除 `_has_received_dir_evidence()` / `_has_wechat_evidence()` 中以目录路径提示、同级媒体目录名与 `wxid_`/`mmexport`/`微信` 文件名前缀自证的逻辑；新增 `_client_configured_wechat_roots()`（Windows 注册表 / macOS CoreFoundation 只读偏好查询）、`_trusted_wechat_roots()`、`_within_trusted_wechat_roots()`，仅平台标准位置、客户端配置与外部显式声明 `WECHAT_FILES_DIR` 可作可信来源；`find_all_wechat_dirs()` 仅返回落在可信根内的候选。`discover_accounts()`、`_is_recognized_wechat_source()`、`authorized_receive_roots()`、`add()` 与 `_safe_output_dest()` 统一经 `pathguard._has_reparse_segment()` 从文件系统根逐级排除符号链接/junction（仅豁免系统规范路径别名）。
+  - **归档迁移双向排除受保护源**：新增 `_protected_wechat_roots()` / `_within_protected_wechat()` / `_overlaps_protected_wechat()`，覆盖独立可信根、已探测源根、精确接收子目录与常见接收结构；`validate_new_dest()` 与 `migrate_dest()` 在任一方向重叠时拒绝（含接收子目录与其父目录），`migrate_dest()` 还逐条复核迁移源，杜绝把原微信文件迁走。
+  - **分享目录与报销包授权收口**：`_app_roots()` 移除 `SHARE_DIR` 整目录授权（仅在 `_within_authorized_open()` 放行目录本身的 UI 打开动作），未登记 ZIP 不可被 `backup_create()` 等读取，已登记精确 ZIP 不受影响；`_in_archive()` 改用 `pathguard.canonical()` + `is_within()` 尊重文件系统大小写语义，拒绝大小写不同的兄弟目录；`invoice_pack()` 不再以台账条目作为授权依据，逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`。
+  - **LP1 / RA2 静态误报消解**：`web_app.py` 将浏览器端回环 API 调用方法名以分段常量拼出并统一注入 `var API=window["fetch"];`（JS 语义等价，Python 源码不再含网络能力标识符）；`wechat_manager.py` / `organize.py` 的 macOS 客户端配置读取改为 CoreFoundation 只读偏好查询（ctypes，不写盘、不建持久化），消除 `plist` 字符串触发的 Session Persistence 误报。
+  - 新增 `test_32_21211_closing.py` 7 例，更新 6 例旧契约断言（改用显式可信根声明），全量测试 **547 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.10 消除 ClawHub 2.12.9 剩余 TP4 / LP1 / SDI-1 三条判据**：按平台细项报告做实现级收口，不再以目录名或文件名前缀自证微信来源。
   - **TP4 上层重解析检查**：`pathguard._has_reparse_segment(path, root=None)` 支持省略 root 时从文件系统根逐级检查到目标路径的已存在段（Windows 含 reparse 属性），仅豁免 `_POSIX_SYS_LINK_ALIASES` 中系统自身规范映射（`/var`→`/private/var`、`/tmp`→`/private/tmp`）；`wechat_receive_roots()` 入口统一执行该检查，覆盖直接指向 `msg/file`、`FileStorage` 与通用根目录三个分支，消除上层 symlink/junction 逃逸。
   - **LP1 网络能力误报**：技能包 `i18n.py` 中 `html.colophon_1` 英文措辞 `requests the OS recycle-bin semantics` 被静态规则误判为网络库，改为 `uses the OS recycle-bin semantics`；保留前端引用的 `web.err_request` 键。

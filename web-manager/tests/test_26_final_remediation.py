@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sandbox import Sandbox  # noqa: E402
@@ -147,12 +148,12 @@ class TestOrganizeReceiveContainment(unittest.TestCase):
             self.skipTest("skill 包 organize.py 不在预期路径")
         base = tempfile.mkdtemp(prefix="wfo_receive_")
         try:
-            rec = os.path.join(base, "wxid_a", "msg", "file")
+            rec = os.path.join(base, "acct_a", "msg", "file")
             os.makedirs(rec, exist_ok=True)
-            os.makedirs(os.path.join(base, "wxid_a", "msg", "attach"), exist_ok=True)
+            os.makedirs(os.path.join(base, "acct_a", "msg", "attach"), exist_ok=True)
             with open(os.path.join(rec, "ok.pdf"), "wb") as f:
                 f.write(b"OK")
-            secret = os.path.join(base, "wxid_a", "private.pdf")
+            secret = os.path.join(base, "acct_a", "private.pdf")
             with open(secret, "wb") as f:
                 f.write(b"SECRET")
             link = os.path.join(rec, "linked.pdf")
@@ -160,7 +161,7 @@ class TestOrganizeReceiveContainment(unittest.TestCase):
                 os.symlink(secret, link)
             except (OSError, NotImplementedError):
                 # Windows 无提权时改用目录 junction 制造同账号内逃逸路径
-                attach = os.path.join(base, "wxid_a", "msg", "attach")
+                attach = os.path.join(base, "acct_a", "msg", "attach")
                 os.makedirs(attach, exist_ok=True)
                 with open(os.path.join(attach, "inside.pdf"), "wb") as f:
                     f.write(b"SECRET")
@@ -169,11 +170,12 @@ class TestOrganizeReceiveContainment(unittest.TestCase):
                     _winapi.CreateJunction(attach, os.path.join(rec, "junc"))
                 except (OSError, ImportError, AttributeError):
                     self.skipTest("当前环境不允许创建符号链接或 junction")
-            roots = org.authorized_receive_roots([base])
-            self.assertEqual([os.path.normcase(r) for r in roots],
-                             [os.path.normcase(os.path.realpath(rec))])
-            files = [p for p, _ in org.collect_files([base])]
-            self.assertEqual([os.path.basename(p) for p in files], ["ok.pdf"])
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                roots = org.authorized_receive_roots([base])
+                self.assertEqual([os.path.normcase(r) for r in roots],
+                                 [os.path.normcase(os.path.realpath(rec))])
+                files = [p for p, _ in org.collect_files([base])]
+                self.assertEqual([os.path.basename(p) for p in files], ["ok.pdf"])
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
@@ -183,7 +185,7 @@ class TestOrganizeReceiveContainment(unittest.TestCase):
             self.skipTest("skill 包 organize.py 不在预期路径")
         base = tempfile.mkdtemp(prefix="wfo_trash_")
         try:
-            rec = os.path.join(base, "wxid_a", "msg", "file")
+            rec = os.path.join(base, "acct_a", "msg", "file")
             os.makedirs(rec, exist_ok=True)
             with open(os.path.join(rec, "ok.pdf"), "wb") as f:
                 f.write(b"OK")
@@ -192,7 +194,8 @@ class TestOrganizeReceiveContainment(unittest.TestCase):
             sys.argv = ["organize.py", "--source", rec, "--dest", dest,
                         "--apply", "--trash", "--json"]
             try:
-                self.assertEqual(org.main(), 0)
+                with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": base}):
+                    self.assertEqual(org.main(), 0)
             finally:
                 sys.argv = saved_argv
             produced = [os.path.join(dp, fn) for dp, _, fns in os.walk(dest)

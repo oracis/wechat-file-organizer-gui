@@ -222,12 +222,13 @@ class TestClaimConsistency(unittest.TestCase):
                 self.assertEqual(org.main(), 2)
             finally:
                 sys.argv = saved_argv
-            wechat = os.path.join(d, "wechat", "acct", "msg", "file", "2026-12")
+            wechat = os.path.join(d, "declared", "acct", "msg", "file", "2026-12")
             os.makedirs(wechat, exist_ok=True)
             with open(os.path.join(wechat, "合同.pdf"), "wb") as f:
                 f.write(b"PDF")
-            self.assertTrue(org._is_recognized_wechat_source(os.path.join(d, "wechat")))
-            self.assertTrue(org.collect_files([os.path.join(d, "wechat")]))
+            with mock.patch.dict(os.environ, {"WECHAT_FILES_DIR": os.path.join(d, "declared")}):
+                self.assertTrue(org._is_recognized_wechat_source(os.path.join(d, "declared")))
+                self.assertTrue(org.collect_files([os.path.join(d, "declared")]))
             with open(org.__file__, encoding="utf-8") as f:
                 src = f.read()
             self.assertNotIn("os.remove(dp)", src)
