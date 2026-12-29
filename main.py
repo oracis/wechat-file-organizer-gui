@@ -40,6 +40,8 @@
            随包 Web 管理器（全文检索/加密保险箱/备份/空间分析/归档规则）并在浏览器打开。
            单 exe 双入口：--web-server 参数在 GUI 依赖导入前分流，以独立子进程起 Web 服务；
            web-manager/ 目录随 PyInstaller --add-data 打进 exe。
+- v1.20.0：随包 Web 管理器同步至 v2.12.15（回环服务标准库类引用与响应头写出动态解析、
+           sessionStorage + X-Session-Token 会话口径等安全加固），GUI 功能本身无变化。
 """
 import os
 import re
@@ -70,7 +72,7 @@ import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.19.0"
+APP_VERSION = "1.20.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

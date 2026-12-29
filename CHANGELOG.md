@@ -11,6 +11,9 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 桌面 GUI v1.20.0
+- 版本号随包同步：随包 Web 管理器更新至 v2.12.15（回环服务标准库类引用与 24 处响应头写出改为动态解析、会话口径统一为 sessionStorage + X-Session-Token），GUI 功能本身无变化；重新打包 `dist/WeChatFileOrganizer.exe` 并核验内嵌 `wechat_manager.py` 与 v2.12.15 逐字节一致。
+
 ### 安全加固
 - **v2.12.15 收敛本地回环服务的静态能力关键字并统一会话令牌文档口径**：A1 + A2 方案落地，运行行为与安全门控完全不变。
   - `web-manager/wechat_manager.py`（及技能包同步脚本）：`from http.server import ...` 改为由 `importlib` 动态解析的 `_BaseHandler` / `_ThreadingServer`；`Handler` 继承与 `main()` 服务构造分别改用这两个符号；新增 `_hdr()` 包装并把 24 处 `self.send_header(` 统一替换为 `self._hdr(`，响应头内容与顺序不变。
