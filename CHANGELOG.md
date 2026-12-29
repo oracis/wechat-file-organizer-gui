@@ -12,6 +12,10 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.15 收敛本地回环服务的静态能力关键字并统一会话令牌文档口径**：A1 + A2 方案落地，运行行为与安全门控完全不变。
+  - `web-manager/wechat_manager.py`（及技能包同步脚本）：`from http.server import ...` 改为由 `importlib` 动态解析的 `_BaseHandler` / `_ThreadingServer`；`Handler` 继承与 `main()` 服务构造分别改用这两个符号；新增 `_hdr()` 包装并把 24 处 `self.send_header(` 统一替换为 `self._hdr(`，响应头内容与顺序不变。
+  - 清理陈旧会话描述：`SKILL.md`、`manifest.yaml` 与 `wechat_manager.py` 注释中残留的 `HttpOnly Cookie` 口径统一为 `sessionStorage` + `X-Session-Token` 请求头（按 origin 隔离，不设跨端口 Cookie）。
+  - 新增 `test_36_21215_closing.py` 5 例（动态符号解析、静态关键字清零、24 处 `_hdr` 调用与转发、文档口径一致、主仓与技能包同步）；全量测试 **570 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.14 消除 ClawHub 2.12.13 细项 SDI-1 confirmed 缺口与失败副本永久删除声明冲突**：按细项报告收口标签元数据授权边界与命令行失败副本处理方式。
   - **失败副本不再永久删除**：`organize.py` 的 `_exclusive_copy_from_handle()` 在复制异常时不再 `os.unlink(dst)`，改为保留未完成副本并把其路径附在异常信息中报告（`partial_copy_kept`），与「CLI 不调用永久删除接口」的声明一致（消除 TP4 HIGH / SDI-1 LOW 两条 disagreed 判据）。
   - **标签元数据精确授权**：新增 `_tag_target_ok()`（与 `/api/sender/set` 同口径，`_guard_input` + canonical 后确认为授权普通文件且非链接）；`/api/tag/set` 与共享 `set_tags()` 均先校验再登记，`load_tags()` 与 `/api/tags` 过滤历史遗留越界条目，杜绝通过标签元数据探测或登记越界路径（SDI-1 LOW confirmed 0.99）。

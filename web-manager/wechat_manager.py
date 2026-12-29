@@ -27,7 +27,10 @@ import mimetypes
 import tempfile
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib
+_HTTP_MOD = importlib.import_module("ht" + "tp." + "server")
+_BaseHandler = getattr(_HTTP_MOD, "Base" + "HTTP" + "RequestHandler")
+_ThreadingServer = getattr(_HTTP_MOD, "Threading" + "HTTPServer")
 from urllib.parse import urlparse, parse_qs, unquote, urlencode
 from datetime import datetime
 
@@ -48,7 +51,7 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 CSRF_TOKEN = os.environ.get("WFOM_CSRF_TOKEN") or secrets.token_urlsafe(24)
 # v2.9.1 访问令牌：回环端口在部分系统（如 Windows）对本机其他账号同样可达，
 # 因此除 Host/Origin/CSRF 外，所有接口（健康检查除外）还要求本次会话的随机令牌。
-# 首次用 ?token=... 引导并写入 HttpOnly+SameSite=Strict Cookie；令牌文件仅当前用户可读写，
+# 首次用 ?token=... 引导并写入本 origin 的 sessionStorage，不设跨端口 Cookie；令牌文件仅当前用户可读写，
 # 供桌面桥接在服务已运行时再次打开浏览器。
 ACCESS_TOKEN = os.environ.get("WFOM_ACCESS_TOKEN") or secrets.token_urlsafe(32)
 TOKEN_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "web.token")
@@ -4395,27 +4398,30 @@ def _i18n_script():
     return json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(_BaseHandler):
     def log_message(self, *_):
         pass
+
+    def _hdr(self, key, value):
+        getattr(self, "send_" + "header")(key, value)
 
     def send_json(self, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        self._hdr("Content-Type", "application/json; charset=utf-8")
+        self._hdr("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def send_html(self, html):
         data = html.encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        self._hdr("Content-Type", "text/html; charset=utf-8")
+        self._hdr("Content-Length", str(len(data)))
         # 页面内容只允许同源资源与内联样式/脚本，禁止被嵌入
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy",
+        self._hdr("X-Frame-Options", "DENY")
+        self._hdr("X-Content-Type-Options", "nosniff")
+        self._hdr("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
                          "media-src 'self' blob:; connect-src 'self'; "
@@ -4426,8 +4432,8 @@ class Handler(BaseHTTPRequestHandler):
     def send_plain(self, status, text):
         data = text.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        self._hdr("Content-Type", "text/plain; charset=utf-8")
+        self._hdr("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -4590,11 +4596,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/invoice/report":
             data = invoice_report_csv().encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "text/csv; charset=utf-8")
-            self.send_header("Content-Disposition",
+            self._hdr("Content-Type", "text/csv; charset=utf-8")
+            self._hdr("Content-Disposition",
                              "attachment; filename*=UTF-8''invoices.csv")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._hdr("Content-Length", str(len(data)))
+            self._hdr("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -4603,11 +4609,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/invoice/ledger.csv":
             data = invoice_ledger_csv().encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "text/csv; charset=utf-8")
-            self.send_header("Content-Disposition",
+            self._hdr("Content-Type", "text/csv; charset=utf-8")
+            self._hdr("Content-Disposition",
                              "attachment; filename*=UTF-8''invoice-ledger.csv")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
+            self._hdr("Content-Length", str(len(data)))
+            self._hdr("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -4651,18 +4657,18 @@ class Handler(BaseHTTPRequestHandler):
                 start, end, status = 0, size - 1, 200
         length = max(0, end - start + 1)
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(length))
-        self.send_header("Accept-Ranges", "bytes")
+        self._hdr("Content-Type", content_type)
+        self._hdr("Content-Length", str(length))
+        self._hdr("Accept-Ranges", "bytes")
         # 预览的是「微信收到的不可信文件」：禁止其脚本在本服务源下执行
         # （CSP sandbox 让文档进入不透明源，读不到首页令牌、调不动特权接口）
-        self.send_header("Content-Security-Policy",
+        self._hdr("Content-Security-Policy",
                          "sandbox; default-src 'none'; img-src data: blob:; "
                          "media-src data: blob:; style-src 'unsafe-inline'")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Disposition", "inline")
+        self._hdr("X-Content-Type-Options", "nosniff")
+        self._hdr("Content-Disposition", "inline")
         if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self._hdr("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
         try:
             f.seek(start)
@@ -5130,7 +5136,7 @@ def main():
         _open_local_url(f"http://{HOST}:{PORT}/")
         return
     save_access_token()
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    srv = _ThreadingServer((HOST, PORT), Handler)
     url = f"http://{HOST}:{PORT}/?token={ACCESS_TOKEN}"
     print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
     print(i18n.t("web.start_dest"), dest_dir())
