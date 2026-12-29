@@ -12,6 +12,11 @@
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
 ### 安全加固
+- **v2.12.12 消除 ClawHub 2.12.11 细项 confirmed 两处缺口**：RA2 三条 `plist` 触发的 Session Persistence 误报已彻底清零；LP1 从 `web_app.py` 转移到内置回环 HTTP 服务的 `wechat_manager.py`（`http.server` / socket 就绪探测 / `http://127.0.0.1` 地址，平台 LLM 复核 disagreed 0.97，属本地 Web 能力声明误报，不为规避静态规则混淆必需代码）。本轮收口两条 confirmed 缺口并移除一处额外永久删除路径。
+  - **macOS 可信根补齐**：`organize.py` 的 `discover_accounts()`、`_is_recognized_wechat_source()`、`authorized_receive_roots()` 与 `add()` 统一要求候选落在独立可信微信根内，修复 macOS 分支仅凭 `Message/MessageTemp/File` 目录结构即可通过来源校验的缺口；合法 macOS 沙盒目录仍由平台标准位置/客户端配置/外部显式声明放行。
+  - **应用回收站精确授权**：`_archive_roots()` 不再向 `pathguard.authorized_roots()` 传入整个 `BACKUP_DIR` 与 `SHARE_DIR`，改为归档目录、应用自有目录、精确注册备份任务目录与精确分享 ZIP 文件；`_registered_share_files(require_exists=False)` 供恢复分支按精确原路径放行已登记 ZIP，`app_trash_restore()` 逐条复核精确登记与受保护微信源，篡改元数据指向未登记分享 ZIP 一律拒绝。
+  - **移除额外永久删除路径**：`/api/apply` 在复制后守卫失败时不再直接 `os.remove(target)`，保留失败产物供排查，与「不调用永久删除接口」及回收站/确认门控声明一致。
+  - 新增 `test_33_21212_final.py` 5 例，全量测试 **552 例通过，0 失败 / 0 错误 / 0 跳过**。
 - **v2.12.11 消除 ClawHub 2.12.10 细项 confirmed 四处缺口 + LP1/RA2 静态误报**：按 2.12.10 细项报告把「独立可信微信根 + 逐级无链接 + 精确文件授权」对齐到 CLI 与迁移/报销链路，并消解两条误报关键字。
   - **CLI 侧独立可信根**：`organize.py` 移除 `_has_received_dir_evidence()` / `_has_wechat_evidence()` 中以目录路径提示、同级媒体目录名与 `wxid_`/`mmexport`/`微信` 文件名前缀自证的逻辑；新增 `_client_configured_wechat_roots()`（Windows 注册表 / macOS CoreFoundation 只读偏好查询）、`_trusted_wechat_roots()`、`_within_trusted_wechat_roots()`，仅平台标准位置、客户端配置与外部显式声明 `WECHAT_FILES_DIR` 可作可信来源；`find_all_wechat_dirs()` 仅返回落在可信根内的候选。`discover_accounts()`、`_is_recognized_wechat_source()`、`authorized_receive_roots()`、`add()` 与 `_safe_output_dest()` 统一经 `pathguard._has_reparse_segment()` 从文件系统根逐级排除符号链接/junction（仅豁免系统规范路径别名）。
   - **归档迁移双向排除受保护源**：新增 `_protected_wechat_roots()` / `_within_protected_wechat()` / `_overlaps_protected_wechat()`，覆盖独立可信根、已探测源根、精确接收子目录与常见接收结构；`validate_new_dest()` 与 `migrate_dest()` 在任一方向重叠时拒绝（含接收子目录与其父目录），`migrate_dest()` 还逐条复核迁移源，杜绝把原微信文件迁走。

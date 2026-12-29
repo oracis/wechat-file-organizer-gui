@@ -1942,10 +1942,11 @@ def _registered_backup_roots():
     return out
 
 
-def _registered_share_files():
+def _registered_share_files(require_exists=True):
     """仅授权本应用实际写出的精确 ZIP 文件（不授权其所在目录或邻近文件）。
 
     历史 share_dirs.json 中保存的宽泛目录路径不再读取，迁移到精确文件登记。
+    require_exists=False 供应用回收站恢复精确原路径使用（此时原文件已被移走）。
     """
     out = []
     try:
@@ -1958,7 +1959,8 @@ def _registered_share_files():
                     if not isinstance(x, str) or not x.lower().endswith(".zip"):
                         continue
                     c = pathguard.canonical(x)
-                    if (c and os.path.isfile(c) and not pathguard.is_network_path(c)
+                    if (c and (not require_exists or os.path.isfile(c))
+                            and not pathguard.is_network_path(c)
                             and not any(pathguard.is_same_or_within(c, s)
                                         for s in src_roots)
                             and c not in out):
@@ -2423,9 +2425,16 @@ def list_reports():
     return list(reversed(out[-30:]))
 
 
-def _archive_roots():
-    """允许被移入/恢复出应用回收站的权威根目录（动态读取，兼容沙箱）。"""
-    return pathguard.authorized_roots(CFG, (BACKUP_DIR, SHARE_DIR, REPORT_DIR))
+def _archive_roots(for_restore=False):
+    """应用回收站的精确授权：仅归档目录、应用自有目录、精确注册备份任务与精确分享 ZIP。
+
+    绝不整体授权 BACKUP_DIR 或 SHARE_DIR；恢复分支额外接受已登记 ZIP 的精确原路径。
+    """
+    dirs = [TRASH_DIR, REPORT_DIR] + _registered_backup_roots()
+    exact = _registered_share_files(require_exists=False)
+    if for_restore:
+        return pathguard.authorized_roots(CFG, tuple(dirs)) + exact
+    return pathguard.authorized_roots(CFG, tuple(dirs + _registered_share_files()))
 
 
 def _protected_source_roots():
@@ -2524,7 +2533,19 @@ def app_trash_list():
 def app_trash_restore(tids):
     """恢复回收站条目；元数据路径与目标均须通过真实路径边界校验。"""
     restored, failed = [], []
-    allowed, denied = _archive_roots(), _protected_source_roots()
+    allowed, denied = _archive_roots(for_restore=True), _protected_source_roots()
+    exact_share = {os.path.normcase(z)
+                   for z in _registered_share_files(require_exists=False)}
+
+    def _restore_ok(dst):
+        ok, why = pathguard.guard_destination(dst, allowed, denied)
+        if ok:
+            return True, ""
+        c = pathguard.canonical(dst)
+        if c and os.path.normcase(c) in exact_share and not _within_protected_wechat(c):
+            return True, ""
+        return False, why
+
     for tid in tids:
         meta, box = _load_trash_meta(tid)
         if not meta:
@@ -2540,7 +2561,7 @@ def app_trash_restore(tids):
             if not ok_src:
                 failed.append({"path": src, "error": why_src})
                 continue
-            ok_dst, why_dst = pathguard.guard_destination(dst, allowed, denied)
+            ok_dst, why_dst = _restore_ok(dst)
             if not ok_dst:
                 failed.append({"path": dst, "error": why_dst})
                 continue
@@ -2552,7 +2573,7 @@ def app_trash_restore(tids):
                     while os.path.exists(f"{base} ({i}){ext}"):
                         i += 1
                     target = f"{base} ({i}){ext}"
-                ok_tgt, why_tgt = pathguard.guard_destination(target, allowed, denied)
+                ok_tgt, why_tgt = _restore_ok(target)
                 if not ok_tgt:
                     failed.append({"path": target, "error": why_tgt})
                     continue
@@ -4973,10 +4994,8 @@ class Handler(BaseHTTPRequestHandler):
                     ok_final, reason_final = pathguard.guard_file(
                         target, out_roots, src_guard)
                     if not ok_final:
-                        try:
-                            os.remove(target)
-                        except OSError:
-                            pass
+                        # 不使用 os.remove 永久删除失败副本：保留产物供排查，
+                        # 与「不调用永久删除接口」的声明及回收站/确认门控一致。
                         errors.append(f"{os.path.basename(p)}: {reason_final}")
                         continue
                     record_archive(p, target, rule="manual_apply", rule_name="手动归类")
