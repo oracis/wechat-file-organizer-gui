@@ -5,9 +5,9 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-30 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.20.0** / 随包 Web 管理器 **v2.12.15** / skill 包 **2.12.15**（HEAD `9ffd124`） |
+| 代码基线 | 桌面 GUI **v1.20.0** / 随包 Web 管理器 **v2.12.15** / skill 包 **2.12.15**（含 P1-1 可选增量游标；HEAD 以仓库为准） |
 | 仓库 | `oracis/wechat-file-organizer-gui`（GitHub）；技能包 `C:/Users/DELL/.workbuddy/skills/wechat-file-organizer` |
-| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、570 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
+| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、575 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
 | 配套文档 | [系统设计](SYSTEM_DESIGN.md)；历史 2.12.1 ClawHub 判据对照见 `D:/wedoc/wechat-file-organizer-2.12.1-clawhub-review.md` |
 
 > **回填口径**：本文不是从零规划的新需求，而是以**已实现、已测试、已发布**的代码为唯一事实源，把产品定位、功能边界、验收标准与取舍写明；与 2026-12-27 讨论过的《PRD v1.2 草案》的差异见 §7。配套系统设计见 `docs/SYSTEM_DESIGN.md`。
@@ -26,7 +26,7 @@
 |---|---|---|
 | 小白用户 | 桌面 GUI（三步向导） | 双击单文件 exe，自动探测目录、自动扫描、点「开始整理」 |
 | 进阶用户 | 桌面顶部「打开完整管理器」→ 本地 Web 管理器 | 浏览器打开 `127.0.0.1:8765`，8 页签文档库与工具集 |
-| AI 助手 / 定时任务 | `wechat-file-organizer` skill CLI（`organize.py`） | `--source/--dest/--scheme/--rules/--html/--apply/--trash` 等参数，默认 dry-run |
+| AI 助手 / 定时任务 | `wechat-file-organizer` skill CLI（`organize.py`） | `--source/--dest/--scheme/--rules/--html/--incremental/--cursor/--apply/--trash` 等参数，默认 dry-run，增量默认关闭 |
 
 三端**共用同一套扫描与归类逻辑、zh/en 语言包与 10 个逐字节一致的共享模块**（`i18n.py` 因含 CLI 独有词条而各自扩展）。
 
@@ -50,7 +50,7 @@
 | S4 报销与台账 | 月底报销 | 「内容检索」发票/单据区 → 自动识别发票、银行回单、合同、对账单、报销附件 → 业务键查重、标报销状态 → 导出台账 CSV 或「一键报销包」 | 单据按月份分目录 + `报销台账.csv` 打成单个 ZIP，可选 AES-256 密码 |
 | S5 误操作回退 | 归类错/误删 | 「已整理文件」或单据台账 →「撤销归档」；或「回收站」→「恢复」 | 副本移入应用回收站可恢复，归档来源台账与报告留痕，关联单据状态回退「待报销」并标记 `undone` |
 | S6 敏感文件与备份 | 合同/证件 | 「加密保险箱」加密存放；「备份」按命名模板备份并带 `manifest.json` 可恢复原位 | 密码不落盘、密钥仅内存；备份可一键恢复 |
-| S7 AI 助手无头整理 | WorkBuddy / 定时任务 | 调用 `organize.py` 默认 dry-run 预览 → 人工确认后 `--apply` / `--trash` | 报告输出、仅复制、回收站 fail-closed |
+| S7 AI 助手无头整理 | WorkBuddy / 定时任务 | 调用 `organize.py` 默认 dry-run 预览 → 人工确认后 `--apply` / `--trash`；可选 `--incremental` 仅处理新增/变更 | 报告输出、仅复制、回收站 fail-closed、游标仅 `--apply` 后原子写且损坏回退全量 |
 
 ---
 
@@ -120,7 +120,7 @@
 
 | 维度 | 基线 |
 |---|---|
-| 自动化测试 | `web-manager/tests/run_all.py` **570 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-30 实测，约 184s）；37 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端与前端一致性 |
+| 自动化测试 | `web-manager/tests/run_all.py` **575 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-30 实测，约 150s）；38 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性与可选增量游标 |
 | 沙箱隔离 | `test_00_isolation.py` 快照比对条目/大小/mtime，验证状态写入绝不污染真实 `~/.wechat_file_organizer/` |
 | 打包 | PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy`；CI `.github/workflows/build-and-sign.yml` 打 tag 自动构建 Windows/macOS 并上传 Release |
 | 平台 | Windows 10/11（主平台）、macOS 12+ Apple Silicon（arm64）；Linux 仅 CLI 部分能力 |
@@ -139,15 +139,15 @@
 | 默认一级目录 `项目/客户/合同与商务/财务/学习资料/待处理` | **不采纳** | 与现有 6 类目录（文档/图片/压缩包/视频/音频/其他）及 7 种整理方案不兼容；用户可以自定义输出目录 |
 | §2.2「高置信自动归档覆盖率 ≥70%」与 §15.3「来源未知封顶 0.70 不得高置信」 | **不采纳** | 不读加密库、来源未知时不做自动高置信归档；归属线索只作可解释提示 |
 | 业务键判重只提示不阻断、强制复制禁用硬链接、中置信自动归档默认禁用 | **已满足** | 查重只提示；全程 `copy2` / `_exclusive_copy` 复制不建硬链接；无自动归档 |
-| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 570 例测试 |
+| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 575 例测试 |
 | Web 文档库、加密报销包、保险箱、加密分享、备份恢复、空间分析（草案未写） | **现有卖点，保留** | 草案缺失，属本项目已验证的核心能力 |
-| 可选的定时 / 增量自动扫描（「谨慎做」档） | **未实现** | 默认关闭；若未来支持，须保持显式授权与只读预览前置 |
+| 可选的定时 / 增量自动扫描（「谨慎做」档） | **已实现（P1-1）** | `organize.py --incremental [--cursor FILE]` 记录 `(路径, mtime_ns, size, sha256)`，只处理新增/变更；默认关闭、不常驻监听、定时由系统计划任务显式调用，仍保持授权根与只读预览前置 |
 
 ---
 
 ## 8. 后续路线（非承诺排期）
 
 1. **发布闭环**：按 `docs/windows-code-signing.md` 申请 SignPath 免费证书并填入 CI secrets，消除 SmartScreen；macOS 实机完成 `docs/macos-port-plan.md` §8 的 8 项验收，评估 Apple 签名/公证。
-2. **可选增量扫描**：默认关闭的定时/增量扫描，沿用「扫描只读 → 用户确认 → 复制」链路，不引入后台常驻监听。
+2. **P1 竞品对标增强**：P1-1 可选增量游标已完成；余下三项按优先级推进——P1-2 报销交付包升级（事项分组 / 附单关联 / A4 合并打印 / Excel 多 Sheet 对账表）、P1-3 可携带归档与 SHA-256 完整性校验、P1-4 离线文档库索引页与 OCR 侧车。均不引入后台常驻监听或云端上传。
 3. **文档库增强**：账单/合同到期提醒、项目自定义视图、源-副本腾空间向导（均以授权根守卫为前提）。
 4. **不为静态扫描误报做规避式改写**：回环 HTTP 服务必需关键字导致的 LP1 结构性误报保留说明，不混淆 `http.server` / socket 必需代码。

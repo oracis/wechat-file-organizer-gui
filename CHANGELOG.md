@@ -11,6 +11,12 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### P1-1 可选增量游标（CLI，默认关闭）
+- `organize.py` 新增 `--incremental` / `--cursor FILE`：记录 `(路径, mtime_ns, size, sha256)` 到精确游标文件（默认 `~/.wechat_file_organizer_cursor.json`），只处理新增或变更文件；`(mtime_ns, size)` 一致直接跳过哈希，仅 mtime 变化则重算 sha256 并在内容未变时刷新时间戳。
+- 安全边界：游标损坏/版本不符 fail-safe 回退全量扫描；按 `authorized_receive_roots()` 过滤授权根外条目防投毒；复制失败或已成功回收的源移出游标；仅 `--apply` 后原子写（`tmp` + `os.replace`），dry-run 不写游标；授权根与回收站 fail-closed 守卫不变。
+- 定时口径：**不常驻监听、不随微信启动**，由系统计划任务显式调用；`README.md` 与 `SKILL.md` 补 Windows 任务计划程序 / `launchd` / `cron` 示例与 `--lang` 双语词条。
+- 新增 `web-manager/tests/test_37_incremental_cursor.py` 5 例（游标校验、dry-run 不写、增量跳过与变更重扫、损坏 fail-safe、投毒过滤）；全量测试 **575 例通过，0 失败 / 0 错误 / 0 跳过**。
+
 ### 桌面 GUI v1.20.0
 - 版本号随包同步：随包 Web 管理器更新至 v2.12.15（回环服务标准库类引用与 24 处响应头写出改为动态解析、会话口径统一为 sessionStorage + X-Session-Token），GUI 功能本身无变化；重新打包 `dist/WeChatFileOrganizer.exe` 并核验内嵌 `wechat_manager.py` 与 v2.12.15 逐字节一致。
 

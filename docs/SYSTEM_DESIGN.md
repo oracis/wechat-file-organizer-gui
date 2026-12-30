@@ -81,6 +81,15 @@ flowchart TB
 5. **记账**：`record_archive()` 追加 `archive_log.jsonl`（源路径/归档路径/sha256/规则/方式）；`invoice_ledger()` 对撤销记录不参与查重分组与金额统计。
 6. **撤销与回收**：`archive_undo()` 严格 `_in_archive()` realpath 校验后把副本移入应用回收站 `box/files/{idx:04d}_{name}`，`box/meta.json` 以 `O_CREAT|O_EXCL` 独占创建；`undo_archive` 报告留痕并把关联单据状态回退 `pending`/标记 `undone`，重新扫描不抹除。恢复/清空经 `_trash_stored_ok()` 只放行载荷目录内文件且拒绝元数据文件本身；确认令牌由 `issue_danger_confirm` / `verify_danger_confirm` 强制校验。
 
+### 3.1.1 CLI 可选增量游标（P1-1，默认关闭）
+
+`organize.py --incremental [--cursor FILE]` 在只读扫描与 `authorized_receive_roots()` 授权复核之后介入，只改变「哪些文件进入 `records`」，不改变授权根、复制语义或回收站守卫：
+
+1. **游标结构**：`{"version": 1, "updated_at": ..., "entries": {abs_path: [mtime_ns, size, sha256]}}`，默认单文件 `~/.wechat_file_organizer_cursor.json`（与配置同级的精确文件，不扩大目录授权根）。
+2. **命中判定**：`(mtime_ns, size)` 完全一致才跳过哈希与处理；若仅 mtime 变化则重算 sha256，内容未变仍跳过但刷新时间戳；内容/大小变化则进入正常 `records` 流程。
+3. **安全边界**：加载时校验版本与每条 `(int, int, 64 位小写 hex)`，损坏返回 `unreadable` 等原因并 fail-safe 回退全量扫描；逐条 `_within_root(k, auth_roots)` 过滤游标投毒路径；`--apply` 复制失败或已成功回收的源从游标移除，确保下次重试；仅 `--apply` 后原子写（`tmp` + `os.replace`），dry-run 绝不写游标。
+4. **定时口径**：不常驻监听、不随微信启动；由 Windows 任务计划程序 / `launchd` / `cron` 显式调用，首次建议不带 `--apply` 预览。
+
 ### 3.2 源清理（CLI `--trash` / 桌面清理）
 
 - 桌面「清理原始文件」须先有成功复制的副本（或用户显式确认未归类项），一律系统回收站，不永久删除。
@@ -165,6 +174,7 @@ flowchart TB
 | `backup_dirs.json` / `backup_tasks.json` / `share_files.json` / `share_history.json` | JSON | 备份索引、精确任务登记、精确分享 ZIP 登记、分享历史 | `BACKUP_INDEX_LOCK` / `SHARE_HISTORY_LOCK` |
 | `archive_log.jsonl` / `events.jsonl` | JSONL | 归档/撤销来源链、可见埋点事件 | `ARCHIVE_LOG_LOCK` / `EVENTS_LOCK` |
 | `content_index.json` | JSON | 全文检索索引 | `INDEX_FILE_LOCK` |
+| `~/.wechat_file_organizer_cursor.json` | JSON（精确单文件） | CLI 可选增量游标 `(路径, mtime_ns, size, sha256)`，仅 `--apply` 后写、损坏回退全量 | `tmp` + `os.replace` 原子写，不扩大目录授权根 |
 | `trash/`（`box/files/` + `box/meta.json`）、`reports/`、`backups/bk-*/`、`shares/`、`vault/` | 目录/文件 | 应用回收站载荷与元数据、报告、备份任务、分享包、保险箱密文 | `meta.json` 独占创建；`vault` `_guard_storage()` |
 
 `tests/sandbox.py` 将上面所有 `*_PATH` 重定向到临时目录；`test_00_isolation.py` 对真实状态目录做条目/大小/`st_mtime_ns` 快照，验证全部写状态动作不污染真实用户数据。
@@ -191,7 +201,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 37 个 `test_*.py`（`test_00` ~ `test_36`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 38 个 `test_*.py`（`test_00` ~ `test_37`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -199,8 +209,9 @@ flowchart TB
 | 业务与接口 | `test_03_scan.py` ~ `test_14_bridge.py` | 扫描、回收站、备份、规则、HTTP、前端结构、E2E、保险箱、发票、分享、桥接 |
 | 产品增强 | `test_15_reimbursement.py` ~ `test_18_danger_confirm.py` | 报销包、单据类型与撤销、别名线索、高危确认 |
 | 安全与授权收口 | `test_19_pathguard.py` ~ `test_36_21215_closing.py` | 路径守卫、授权根、进程内 OCR、系统打开、SHA 模型、静态关键字/AST 断言、每轮扫描判据回归 |
+| 可选增量游标 | `test_37_incremental_cursor.py` | 游标原子读写与校验、dry-run 不写、未变更跳过/内容变更重扫/仅 mtime 变化、损坏 fail-safe、授权根外投毒过滤 |
 
-**当前基线（2026-12-30 实测）**：`Ran 570 tests in 184.090s — OK`，通过 570 / 失败 0 / 错误 0 / 跳过 0。命令：
+**当前基线（2026-12-30 实测）**：`Ran 575 tests in 149.755s — OK`，通过 575 / 失败 0 / 错误 0 / 跳过 0。命令：
 
 ```bash
 cd web-manager && build/venv/Scripts/python.exe tests/run_all.py
