@@ -13,8 +13,9 @@
 
 ### 桌面 GUI v1.21.0：随包 Web 管理器同步并重新打包 exe
 - `main.py`：`APP_VERSION` 由 `1.20.0` 升至 `1.21.0`，顶部版本说明补 v1.21.0 条目；理由是把 P1-1～P1-4 与侧车扫描补强随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
-- 重新打包 `dist/WeChatFileOrganizer.exe`（22,450,527 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`。
-- 验证结论：`python -m py_compile main.py` 通过；随包 Web 管理器全量 `607` 例通过、0 失败 / 0 错误 / 0 跳过；10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）；未做实机双击启动，避免写入真实用户配置与令牌目录。
+- 重新打包 `dist/WeChatFileOrganizer.exe`（22,528,014 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`，`PYZ.pyz` 含 `http.server` 与 `webbrowser`。
+- **实机冒烟发现并修复打包缺依赖**：首轮 `--web-server` 启动报 `ModuleNotFoundError("No module named 'http.server'")`——v2.12.15 为收敛静态关键字把 `http.server` 改为 `importlib.import_module("ht"+"tp."+"server")` 动态解析，PyInstaller 静态分析不可见，导致 exe 缺该标准库；`build.bat`、`WeChatFileOrganizer.spec`、`.github/workflows/build-and-sign.yml` 三处补齐 `--hidden-import http.server --hidden-import webbrowser`（`web_bridge.py` 经 `__import__` 使用）。重打包后实机冒烟双入口全绿。
+- 验证结论：隔离 `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA`/`TEMP` 与 `WECHAT_FILES_DIR` 后实机启动——GUI 主入口窗口标题「微信文件整理助手」正常出现且进程稳定；`--web-server` 入口 `/api/health` 返回 200 `{"ok": true, ...}`，带会话令牌的 `/api/index/status` 与 `/api/index/library.html`（P1-4 离线索引页，内含「离线文档库索引」）均返回 200；测试进程与隔离目录已清理无残留。`python -m py_compile main.py` 通过；随包 Web 管理器全量 `607` 例通过、0 失败 / 0 错误 / 0 跳过；10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）。
 
 ### P1-4 离线文档库索引页与 OCR 侧车（默认关闭）
 - `organize.py`：`--html` 从纯统计报告扩展为「统计 + 归档文档库离线索引」单文件（新增 07 节，可点击打开/复制路径、展示识别来源与全文/识别文本，顶部搜索框升级为空格分隔多关键词 AND 检索与高亮，内嵌 CSS/JS 无外链）。新增显式开关 `--ocr-sidecar`：仅 `--apply` 时对复核通过的归档副本写 `<副本>.ocr.txt` 侧车（含 `# WFO OCR SIDECAR v1` 元信息头与 source/path/sha256/time），默认关闭且 dry-run 不写；JSON 输出补 `ocr_sidecar` 与 `library_entries` 统计。

@@ -50,6 +50,7 @@ jobs:
       - name: Build EXE (PyInstaller --onefile --windowed)
         # 排除 numpy（Pillow 间接依赖，本工具不用，可省约 12MB）
         # Web 管理器由 runpy 运行时加载，需 --paths + --hidden-import wechat_manager 让 PyInstaller 分析其依赖
+        # http.server / webbrowser 由 importlib / __import__ 动态解析，静态分析不可见，必须显式声明
         run: >
           pyinstaller --onefile --windowed --name WeChatFileOrganizer
           --distpath dist
@@ -57,6 +58,8 @@ jobs:
           --paths "web-manager"
           --hidden-import wechat_manager
           --hidden-import pyzipper
+          --hidden-import http.server
+          --hidden-import webbrowser
           --exclude-module numpy
           --exclude-module PIL.ImageQt
           --exclude-module PIL.ImageShow

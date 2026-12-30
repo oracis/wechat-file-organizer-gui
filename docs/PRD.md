@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.21.0"`，随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4 与侧车扫描补强），GUI 功能本身无变化；`dist/WeChatFileOrganizer.exe` 22,450,527 B 已重新打包，核验 CArchive 内嵌 `web-manager/` 全部 64 个源文件与仓库逐字节一致、主脚本字节码含 `1.21.0`。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.21.0"`，随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4 与侧车扫描补强），GUI 功能本身无变化；`dist/WeChatFileOrganizer.exe` 22,528,014 B 已重新打包并完成实机冒烟（GUI 窗口与 `--web-server` 双入口均正常），核验 CArchive 内嵌 `web-manager/` 全部 64 个源文件与仓库逐字节一致、主脚本字节码含 `1.21.0`、`PYZ.pyz` 含 `http.server` 与 `webbrowser`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。

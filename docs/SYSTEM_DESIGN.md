@@ -209,7 +209,7 @@ flowchart TB
 
 ## 8. 打包、CI 与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,770,171 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,528,014 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat`、`WeChatFileOrganizer.spec` 与 `.github/workflows/build-and-sign.yml` 三处口径一致。
 - **CI**：`.github/workflows/build-and-sign.yml` 打 tag 触发 Windows exe 构建、可选 SignPath Authenticode 签名、创建并上传 Release；macOS job 构建 `.app` 与未签名 `.pkg`/`.zip`（Apple Silicon arm64）。SignPath 未配置时跳过签名不中断发布。
 - **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 13 个 Python 模块 + 图标 / 配置示例）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
