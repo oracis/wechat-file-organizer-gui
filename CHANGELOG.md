@@ -16,6 +16,11 @@
 - `web_ui.py`、`web_app_v2.py`、`V2_STRINGS`：内容检索结果增加勾选列、每行金额与事项摘要、全选框、「可报销 N 份 · 事项 G 个 · 合计 ¥M」统计与「从检索结果打包报销」按钮；勾选结果或全部可报销结果经 `openInvPack(paths)` 预置到现有报销包弹窗（单一事项分组时自动带入事项名），打包成功后清空检索勾选；新增 4 条双语词条。
 - 理由与证据：此前全文检索与发票台账割裂，搜到单据后需切页逐条找行；现在「搜到即能报」，复用 `invoice_pack()` 全部能力（A4 打印页 + 4 Sheet xlsx + CSV + 可选 AES-256 + 标记已提交），不引入外部依赖或常驻服务。新增 `web-manager/tests/test_41_search_to_reimburse.py` 5 例（台账关联与事项金额、排除已提交/重复/撤销、授权复核、HTTP 检索→打包全链路、前端静态断言），同步更新 `test_28_tp4_lp1_ae1.py` 的 `JS_V2_SHA256`；全量 **612 例通过，0 失败 / 0 错误 / 0 跳过**（155.7s），10 个共享模块双端逐字节一致。
 
+#### 补记（2026-12-31）：勾选逻辑优化与一键导出报销清单
+- `wechat_manager.py`：`search_reimbursable()` 为每条 `results[].invoice` 补 `group_name` / `role`（与 `reimburse_groups()` 主附单角色对齐），`reimbursable.groups[]` 补 `paths`；新增 `reimburse_checklist(paths, event="", fmt="html")` 与 `POST /api/invoice/checklist`，按勾选单据生成单文件 A4 打印 HTML 清单或台账 CSV，不打包原件、不落临时文件；共用 `invoice_pack()` 的台账存在、归档根、`_guard_input` 与受保护微信源安全门。
+- `web_ui.py`、`web_app_v2.py`、`V2_STRINGS`：新增「按事项勾选」快捷按钮条（整组切换含附单）、全选框三态、勾选驱动实时统计「已选 N 份 · 事项 G 个 · 合计 ¥M」与「一键导出报销清单」按钮；打包与导出均改为只作用于已勾选单据，去掉无勾选时隐式打包全部的行为；新增 `downloadPostAPI()` 与 7 条双语词条。
+- 理由与证据：此前统计显示全量金额却不随勾选变化，且未勾选时点打包会静默打包全部可报销单据；现在按事项/逐条勾选所见即所得，并能在打包前先导出轻量报销清单核对或打印。专项测试由 5 例扩至 8 例（新增清单 HTML/CSV 内容、安全门与 HTTP 附件下载），同步更新 `test_28_tp4_lp1_ae1.py` 黄金指纹与 `test_36_21215_closing.py` 的 `_hdr` 调用数（28 → 32）；全量 **615 例通过，0 失败 / 0 错误 / 0 跳过**（161.7s），10 个共享模块双端逐字节一致。
+
 ### 桌面 GUI v1.21.0：随包 Web 管理器同步并重新打包 exe
 - `main.py`：`APP_VERSION` 由 `1.20.0` 升至 `1.21.0`，顶部版本说明补 v1.21.0 条目；理由是把 P1-1～P1-4 与侧车扫描补强随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
 - 重新打包 `dist/WeChatFileOrganizer.exe`（22,528,014 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`，`PYZ.pyz` 含 `http.server` 与 `webbrowser`。

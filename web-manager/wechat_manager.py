@@ -1771,6 +1771,19 @@ def search_reimbursable(q, limit=200):
         if ok:
             picked.append(rec)
     groups = invoice.reimburse_groups(picked) if picked else []
+    # 每条结果与所属事项/主附单角色对齐 reimburse_groups，供前端按事项勾选与准确汇总
+    meta = {}
+    for g in groups:
+        for item in g.get("items") or []:
+            p = str(item.get("path") or "")
+            if p:
+                meta[os.path.abspath(p)] = (g.get("name", ""), item.get("role", "primary"))
+    for r in results:
+        inv = r.get("invoice")
+        if inv and inv.get("eligible"):
+            gn, role = meta.get(os.path.abspath(r["path"]), ("", "primary"))
+            inv["group_name"] = gn
+            inv["role"] = role
     return {
         "query": q, "results": results, "count": len(results),
         "reimbursable": {
@@ -1779,7 +1792,9 @@ def search_reimbursable(q, limit=200):
             "amount": round(sum(g.get("amount") or 0 for g in groups), 2),
             "attachment_amount": round(sum(g.get("attachment_amount") or 0 for g in groups), 2),
             "groups": [{"name": g.get("name", ""), "count": g.get("count", 0),
-                        "amount": g.get("amount", 0), "auto": bool(g.get("auto"))}
+                        "amount": g.get("amount", 0), "auto": bool(g.get("auto")),
+                        "paths": [str(x.get("path") or "") for x in (g.get("items") or [])
+                                  if x.get("path")]}
                        for g in groups],
         },
     }
@@ -2015,6 +2030,50 @@ def invoice_pack(paths=None, month="", title="", password="",
             done = invoice_status([x["path"] for x in valid], "submitted")
             res["marked"] = done.get("n", 0)
     return res
+
+
+def reimburse_checklist(paths, event="", fmt="html"):
+    """勾选单据的一键报销清单（不含原件）：A4 打印 HTML 或台账 CSV。
+
+    只接受台账中存在、位于归档目录内且通过当前授权的副本；金额口径与
+    invoice_pack 完全一致（reimburse_groups 主单据口径，附单不重复计入）。
+    """
+    fmt = str(fmt or "html").strip().lower()
+    if fmt not in ("html", "csv"):
+        return {"ok": False, "error": _v2t("v2.cc_bad_fmt"), "n": 0}
+    if isinstance(paths, str):
+        paths = [paths]
+    targets = {os.path.abspath(str(p)) for p in (paths or []) if isinstance(p, str) and p}
+    if not targets:
+        return {"ok": False, "error": _v2t("v2.cc_pick_first"), "n": 0}
+    led = invoice_ledger()
+    valid = [x for x in led["items"]
+             if isinstance(x, dict) and isinstance(x.get("path"), str)
+             and os.path.abspath(x["path"]) in targets and not x.get("undone")]
+    valid = [x for x in valid
+             if _in_archive(x.get("path"))
+             and not _within_protected_wechat(x["path"])
+             and _guard_input(x["path"])[0]]
+    if not valid:
+        return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
+    groups = invoice.reimburse_groups(valid, event=event)
+    if fmt == "csv":
+        content = invoice.to_ledger_csv(valid)
+        content_type = "text/csv; charset=utf-8"
+        ext = "csv"
+    else:
+        content = invoice.to_print_html(valid, title="报销清单", event=event)
+        content_type = "text/html; charset=utf-8"
+        ext = "html"
+    return {
+        "ok": True, "n": len(valid), "format": fmt,
+        "count": len(valid), "groups": len(groups),
+        "amount": round(sum(g.get("amount") or 0 for g in groups), 2),
+        "attachment_amount": round(sum(g.get("attachment_amount") or 0 for g in groups), 2),
+        "content": content, "content_type": content_type,
+        "filename": "reimburse-checklist-%s.%s" % (
+            datetime.now().strftime("%Y%m%d-%H%M%S"), ext),
+    }
 
 
 # ---------------- v2.12.2 统一路径授权（实现级边界） ----------------
@@ -4940,11 +4999,18 @@ V2_STRINGS = {
     "v2.inv_pack_pv": {"zh": "共 {n} 张发票，合计 {m}", "en": "{n} invoice(s), total {m}"},
     "v2.inv_pack_no_valid": {"zh": "没有可打包的待报销发票，请先扫描或调整筛选", "en": "No eligible pending invoices. Scan invoices or adjust filters first."},
     "v2.inv_pack_done": {"zh": "报销包已生成：{name}（{n} 张发票）", "en": "Reimbursement pack created: {name} ({n} invoice(s))"},
-    # P2-3 检索即报销：内容检索结果直接勾选并生成报销包
+    # P2-3 检索即报销：内容检索结果直接勾选并生成报销包 / 一键导出报销清单
     "v2.cc_pack": {"zh": "从检索结果打包报销", "en": "Pack from search"},
+    "v2.cc_export": {"zh": "一键导出报销清单", "en": "Export checklist"},
     "v2.cc_sum": {"zh": "可报销 {n} 份 · 事项 {g} 个 · 合计 {m}", "en": "{n} reimbursable · {g} group(s) · total {m}"},
+    "v2.cc_sel_sum": {"zh": "已选 {n} 份 · 事项 {g} 个 · 合计 ¥{m}", "en": "Selected {n} · {g} group(s) · ¥{m}"},
+    "v2.cc_all_sum": {"zh": "可报销 {n} 份 · 合计 ¥{m}（勾选后打包/导出）", "en": "{n} eligible · ¥{m} (select to pack/export)"},
+    "v2.cc_groups": {"zh": "按事项勾选：", "en": "By group:"},
     "v2.cc_from_search": {"zh": "来自内容检索：{n} 份单据，合计 {m}", "en": "From search: {n} doc(s), total {m}"},
     "v2.cc_no_eligible": {"zh": "当前检索结果没有可报销单据", "en": "No reimbursable documents in these results"},
+    "v2.cc_pick_first": {"zh": "请先勾选单据（可按事项一键选择或点全选）", "en": "Select items first (by group or Select All)"},
+    "v2.cc_export_done": {"zh": "报销清单已导出：{name}", "en": "Checklist exported: {name}"},
+    "v2.cc_bad_fmt": {"zh": "不支持的报销清单格式", "en": "Unsupported checklist format"},
     # v2.11 单据类型扩展与一键撤销归档
     "v2.undo_sel": {"zh": "撤销归档", "en": "Undo archive"},
     "v2.undo_row": {"zh": "撤销", "en": "Undo"},
@@ -5703,6 +5769,22 @@ class Handler(_BaseHandler):
                 event=str(data.get("event", "")),
                 include_print_html=bool(data.get("include_print_html", True)),
                 include_xlsx=bool(data.get("include_xlsx", True))))
+        if path == "/api/invoice/checklist":
+            res = reimburse_checklist(
+                data.get("paths"), event=str(data.get("event", "")),
+                fmt=str(data.get("format", "html")))
+            if not res.get("ok"):
+                return self.send_json(res)
+            content = res["content"].encode("utf-8")
+            self.send_response(200)
+            self._hdr("Content-Type", res["content_type"])
+            self._hdr("Content-Disposition",
+                             "attachment; filename*=UTF-8''" + res["filename"])
+            self._hdr("Content-Length", str(len(content)))
+            self._hdr("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(content)
+            return
         if path == "/api/apply":
             # v2.12.4：源与目标均强制 realpath 授权，拒绝任意外部文件与符号链接逃逸
             raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)]

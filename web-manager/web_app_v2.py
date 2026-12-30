@@ -563,10 +563,38 @@ _JS_V2_P6 = (
     'data-cr="\'+esc(x.path)+\'">\'+esc(T(\'v2.locate\'))+\'</butt'
     "on></td></tr>';\n"
     "  }).join('');\n"
+    '  renderCC();\n'
+    '}\n'
+    'function ccSelStats(){\n'
+    "  var groups={},amt=0,n=0;\n"
+    '  CRES.forEach(function(x){\n'
+    '    var v=x.invoice;\n'
+    "    if(!v||!v.eligible||!CSEL.has(x.path))return;\n"
+    '    n++;\n'
+    "    if(v.role!=='attachment')amt+=(v.amount||0);\n"
+    "    var g=v.group_name||v.group||v.month||'';\n"
+    '    groups[g]=1;\n'
+    '  });\n'
+    "  return {n:n,g:Object.keys(groups).length,amount:Math.round(amt*100)/100};\n"
+    '}\n'
+    'function renderCC(){\n'
     "  var r=(CREIMB&&CREIMB.reimbursable)||{count:0,amount:0,groups:[]};\n"
-    "  document.getElementById('ccsum').textContent=r.count?T('v2.cc_sum',{n:r.count,g:r.groups.length,m:invMoney(r.amount)}):'';\n"
+    '  var s=ccSelStats();\n'
+    "  var sum=document.getElementById('ccsum');\n"
+    "  sum.textContent=s.n?T('v2.cc_sel_sum',{n:s.n,g:s.g,m:invMoney(s.amount)}):\n"
+    "    (r.count?T('v2.cc_all_sum',{n:r.count,m:invMoney(r.amount)}):'');\n"
+    "  var elig=CRES.filter(function(x){return x.invoice&&x.invoice.eligible});\n"
+    '  var picked=elig.filter(function(x){return CSEL.has(x.path)}).length;\n'
     "  var hd=document.getElementById('cchdr');\n"
-    "  if(hd)hd.checked=!!(CRES.length&&CRES.every(function(x){return !x.invoice||!x.invoice.eligible||CSEL.has(x.path)}));\n"
+    '  if(hd){hd.checked=!!(elig.length&&picked===elig.length);hd.indeterminate=picked>0&&picked<elig.length}\n'
+    "  var bar=document.getElementById('ccgroups');\n"
+    '  if(bar){\n'
+    '    bar.innerHTML=(r.groups||[]).map(function(g){\n'
+    "      var ps=g.paths||[];\n"
+    '      var on=!!ps.length&&ps.every(function(p){return CSEL.has(p)});\n'
+    "      return '<button type=\"button\" class=\"ccgrp\" data-ccg=\"'+esc(g.name)+'\">'+(on?'✓ ':'')+esc(g.name)+' ('+g.count+')</button> ';\n"
+    "    }).join('');\n"
+    '  }\n'
     '}\n'
     "document.getElementById('tc').onchange=function(e){\n"
     "  var c=e.target.closest('[data-cc]');if(!c||c.disabled)return;\n"
@@ -576,6 +604,16 @@ _JS_V2_P6 = (
     "document.getElementById('cchdr').onchange=function(){\n"
     '  var on=this.checked;\n'
     '  CRES.forEach(function(x){if(x.invoice&&x.invoice.eligible){if(on)CSEL.add(x.path);else CSEL.delete(x.path)}});\n'
+    '  renderC();\n'
+    '};\n'
+    "document.getElementById('ccgroups').onclick=function(e){\n"
+    "  var b=e.target.closest('[data-ccg]');if(!b)return;\n"
+    "  var gs=(CREIMB&&CREIMB.reimbursable&&CREIMB.reimbursable.groups)||[];\n"
+    '  var g=gs.filter(function(x){return x.name===b.dataset.ccg})[0];\n'
+    '  if(!g)return;\n'
+    '  var ps=g.paths||[];\n'
+    '  var all=!!ps.length&&ps.every(function(p){return CSEL.has(p)});\n'
+    '  ps.forEach(function(p){if(all)CSEL.delete(p);else CSEL.add(p)});\n'
     '  renderC();\n'
     '};\n'
     "document.getElementById('tc').onclick=function(e){\n"
@@ -616,10 +654,19 @@ _JS_V2_P6 = (
     '    renderC();\n'
     '  });\n'
     '}\n'
+    "function ccPicked(){\n"
+    "  if(CSEL.size)return Array.from(CSEL);\n"
+    '  var has=(CREIMB&&CREIMB.reimbursable&&CREIMB.reimbursable.count)||0;\n'
+    "  toast(has?T('v2.cc_pick_first'):T('v2.cc_no_eligible'));\n"
+    '  return null;\n'
+    '}\n'
     "document.getElementById('ccpack').onclick=function(){\n"
-    '  var paths=CSEL.size?Array.from(CSEL):((CREIMB&&CREIMB.reimbursable&&CREIMB.reimbursable.paths)||[]);\n'
-    "  if(!paths.length){toast(T('v2.cc_no_eligible'));return}\n"
-    '  openInvPack(paths);\n'
+    '  var paths=ccPicked();if(paths)openInvPack(paths);\n'
+    '};\n'
+    "document.getElementById('ccexport').onclick=function(){\n"
+    '  var paths=ccPicked();if(!paths)return;\n'
+    "  downloadPostAPI('/api/invoice/checklist',{paths:paths,format:'html'},\n"
+    "    function(fn){toast(T('v2.cc_export_done',{name:fn}))});\n"
     '};\n'
     "var ls=document.getElementById('langsel');ls.value=LANG;\n"
     "ls.onchange=function(){post('/api/lang',{lang:this.value},function(d){if(!d.ok){toast(T('web.err_request'));re"
@@ -866,6 +913,21 @@ _JS_V2_P9 = (
     "    var a=document.createElement('a'),url=URL.createObjectURL(b);\n"
     '    a.href=url;a.download=fn;document.body.appendChild(a);a.click();\n'
     '    setTimeout(function(){try{URL.revokeObjectURL(url)}catch(e){}a.remove()},1500);\n'
+    "  }).catch(function(){toast(T('web.err_request'))});\n"
+    '}\n'
+    'function downloadPostAPI(u,body,cb){\n'
+    "  API(u,{method:'POST',headers:authHeaders({'Content-Type':'application/json',\n"
+    "    'X-CSRF-Token':CSRF}),body:JSON.stringify(body||{})}).then(function(r){\n"
+    '    if(!r.ok)throw 0;\n'
+    "    var cd=r.headers.get('Content-Disposition')||'';\n"
+    "    var tag='filename*=UTF-8'+String.fromCharCode(39,39),i=cd.indexOf(tag);\n"
+    "    var fn=i>=0?decodeURIComponent(cd.slice(i+tag.length).split(';')[0]):'reimburse-checklist.html';\n"
+    '    return r.blob().then(function(b){return {blob:b,name:fn}});\n'
+    '  }).then(function(o){\n'
+    "    var a=document.createElement('a'),url=URL.createObjectURL(o.blob);\n"
+    '    a.href=url;a.download=o.name;document.body.appendChild(a);a.click();\n'
+    '    setTimeout(function(){try{URL.revokeObjectURL(url)}catch(e){}a.remove()},1500);\n'
+    '    if(cb)cb(o.name);\n'
     "  }).catch(function(){toast(T('web.err_request'))});\n"
     '}\n'
     "document.getElementById('invreport').onclick=function(){downloadAPI('/api/invoice/report','invoice-report.html')};\n"

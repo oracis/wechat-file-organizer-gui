@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-30 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 未发布增强（612 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 未发布增强（615 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -56,7 +56,7 @@ flowchart TB
 | `main.py` | 2,773 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.21.0` | 仅标准库 + 可选 Pillow |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
-| `web-manager/wechat_manager.py` | 5,155 行 | 本地 HTTP 服务、71 个 `/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口 |
+| `web-manager/wechat_manager.py` | 5,897 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口 |
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
 | `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
 | `web-manager/invoice.py` | 764 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容 |
@@ -174,7 +174,7 @@ flowchart TB
 - **会话机制（v2.12.13 起）**：移除 `wfom_session` Cookie，改用 `sessionStorage`（按 origin 含端口隔离）+ `X-Session-Token` 请求头；`?token=` 引导仅写 sessionStorage 并 `history.replaceState` 清 URL；预览与报表下载统一走 `authHeaders()` 取 blob，消除直链端点绕过。令牌文件 `~/.wechat_file_organizer/web.token` 0600，供桌面桥接读取。
 - **预览沙箱**：`/api/preview` 所有响应（含 Range 206）带 `Content-Security-Policy: sandbox; default-src 'none'` 与 `X-Content-Type-Options: nosniff`；首页带 `X-Frame-Options: DENY` 与限制外连的 CSP。
 - **高危二次确认**：`issue_danger_confirm(action, key)` 签发一次性短效令牌（TTL 120s，绑定 action+目标），`POST /api/danger/confirm` 后由 `app_trash_purge()` / `Vault.delete()` 在函数层强制 `verify_danger_confirm()`，跨操作/跨目标串用即拒。
-- **71 个 `/api/*` 端点分组**：扫描与状态（`scan`/`accounts`/`config`/`lang`/`stats`/`dashboard`/`files`/`health`）、归类与来源（`apply`/`sources`/`sender`/`tag`/`clue`/`aliases`/`archive/undo`）、检索与索引（`content/search` 关联发票台账返回 `invoice` 摘要与 `reimbursable` 汇总、`index/*`）、发票与报销（`invoice/*`）、备份与分享（`backup/*`/`share/*`/`export`）、规则（`rules/*`）、回收站（`trash`/`trash/app`/`trash/*`）、保险箱（`vault/*`）、桌面打开（`open`/`reveal`/`preview`）、安全与埋点（`danger/confirm`/`track`）。
+- **`/api/*` 端点分组**：扫描与状态（`scan`/`accounts`/`config`/`lang`/`stats`/`dashboard`/`files`/`health`）、归类与来源（`apply`/`sources`/`sender`/`tag`/`clue`/`aliases`/`archive/undo`）、检索与索引（`content/search` 关联发票台账返回 `invoice` 摘要含 `group_name`/`role` 与 `reimbursable` 汇总含 `groups[].paths`、`index/*`）、发票与报销（`invoice/*`、`invoice/checklist` 导出勾选单据的 A4 打印 HTML 或 CSV 清单）、备份与分享（`backup/*`/`share/*`/`export`）、规则（`rules/*`）、回收站（`trash`/`trash/app`/`trash/*`）、保险箱（`vault/*`）、桌面打开（`open`/`reveal`/`preview`）、安全与埋点（`danger/confirm`/`track`）。
 
 ---
 
@@ -229,7 +229,7 @@ flowchart TB
 | 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
 | 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API、CLI 三条扫描入口与 Web 文件枚举跳过源目录内误放的 `.ocr.txt` |
 
-**当前基线（2026-12-31 实测）**：`Ran 612 tests in 154.692s — OK`，通过 612 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：`Ran 615 tests in 160.341s — OK`，通过 615 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

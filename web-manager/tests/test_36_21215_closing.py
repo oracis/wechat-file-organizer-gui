@@ -64,7 +64,7 @@ class TestLoopbackStaticKeywordReduction(unittest.TestCase):
                          "ThreadingHTTPServer", "send_header"):
             self.assertIn(expected, concat_values, expected)
 
-    def test_hdr_wrapper_and_28_call_sites(self):
+    def test_hdr_wrapper_and_32_call_sites(self):
         class _Fake:
             def __init__(self):
                 self.calls = []
@@ -84,7 +84,7 @@ class TestLoopbackStaticKeywordReduction(unittest.TestCase):
             and isinstance(node.func.value, ast.Name)
             and node.func.value.id == "self"
             and node.func.attr == "_hdr"
-        ), 28)  # 24 处原有 + P1-4 离线索引页导出 4 处
+        ), 32)  # 24 处原有 + P1-4 离线索引页导出 4 处 + P2-3 报销清单导出 4 处
         self.assertEqual(sum(
             1 for node in ast.walk(tree)
             if isinstance(node, ast.Call)

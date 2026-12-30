@@ -60,6 +60,12 @@ class TestSearchToReimburse(unittest.TestCase):
             self.assertEqual(r["attachment_amount"], 100.0)
             self.assertEqual(len(r["groups"]), 1)
             self.assertEqual(r["groups"][0]["name"], "12月出差")
+            self.assertEqual(set(r["groups"][0]["paths"]), {p1, p2})
+            # 勾选项与事项/主附单角色对齐 reimburse_groups，供前端准确汇总与按事项勾选
+            self.assertEqual(by[p1]["invoice"]["group_name"], "12月出差")
+            self.assertEqual(by[p1]["invoice"]["role"], "primary")
+            self.assertEqual(by[p2]["invoice"]["group_name"], "12月出差")
+            self.assertEqual(by[p2]["invoice"]["role"], "attachment")
 
     def test_excludes_submitted_duplicate_undone_and_external(self):
         with Sandbox() as sb:
@@ -122,15 +128,87 @@ class TestSearchToReimburse(unittest.TestCase):
                     self.assertEqual(len([n for n in xz.namelist()
                                           if n.startswith("xl/worksheets/")]), 4)
 
+    def test_checklist_export_html_and_csv_for_picked_paths(self):
+        with Sandbox() as sb:
+            p1 = os.path.join(sb.dest, "inv.pdf")
+            p2 = os.path.join(sb.dest, "bank.pdf")
+            p3 = os.path.join(sb.dest, "other.pdf")
+            self._seed(sb, [("inv.pdf", "清单测试 发票"),
+                            ("bank.pdf", "清单测试 回单"),
+                            ("other.pdf", "清单测试 另一事项")], [
+                rec(p1, "inv.pdf", 100.0, number="12345671", group="12月出差"),
+                rec(p2, "bank.pdf", 100.0, doc_type="receipt", group="12月出差"),
+                rec(p3, "other.pdf", 40.0, number="12345672", seller="乙公司"),
+            ])
+            html = m.reimburse_checklist([p1, p2], event="出差汇总")
+            self.assertTrue(html["ok"], html)
+            self.assertEqual(html["count"], 2)
+            self.assertEqual(html["amount"], 100.0, "附单金额不得重复计入")
+            self.assertEqual(html["attachment_amount"], 100.0)
+            self.assertEqual(html["format"], "html")
+            self.assertTrue(html["filename"].endswith(".html"))
+            self.assertIn("出差汇总", html["content"])
+            self.assertIn("报销人签字", html["content"])
+            self.assertNotIn("other.pdf", html["content"])
+            csv = m.reimburse_checklist([p1, p3], fmt="csv")
+            self.assertTrue(csv["ok"], csv)
+            self.assertEqual(csv["count"], 2)
+            self.assertEqual(csv["format"], "csv")
+            self.assertTrue(csv["filename"].endswith(".csv"))
+            self.assertIn("inv.pdf", csv["content"])
+            self.assertIn("other.pdf", csv["content"])
+            self.assertNotIn("bank.pdf", csv["content"])
+
+    def test_checklist_security_gate(self):
+        with Sandbox() as sb:
+            p = os.path.join(sb.dest, "inv.pdf")
+            self._seed(sb, [("inv.pdf", "守卫测试 发票")], [rec(p, "inv.pdf", 88.0)])
+            for bad in ([], "", [os.path.join(sb.home, "outside.pdf")], [p + ".missing"]):
+                r = m.reimburse_checklist(bad)
+                self.assertFalse(r["ok"], bad)
+            r = m.reimburse_checklist([p], fmt="xlsx")
+            self.assertFalse(r["ok"])
+            with mock.patch.object(m, "_guard_input", return_value=(False, "denied")):
+                r = m.reimburse_checklist([p])
+            self.assertFalse(r["ok"])
+
+    def test_http_checklist_download(self):
+        with Sandbox() as sb:
+            sb.start_server()
+            p1 = os.path.join(sb.dest, "inv.pdf")
+            p2 = os.path.join(sb.dest, "bank.pdf")
+            self._seed(sb, [("inv.pdf", "下载测试 发票"), ("bank.pdf", "下载测试 回单")], [
+                rec(p1, "inv.pdf", 120.0, number="12345671", group="项目A"),
+                rec(p2, "bank.pdf", 120.0, doc_type="receipt", group="项目A"),
+            ])
+            st, hdr, body = sb.http("/api/invoice/checklist",
+                                    {"paths": [p1, p2], "format": "html"})
+            self.assertEqual(st, 200)
+            self.assertIn("text/html", hdr.get("Content-Type"))
+            self.assertIn("attachment;", hdr.get("Content-Disposition"))
+            self.assertIn("reimburse-checklist-", hdr.get("Content-Disposition"))
+            self.assertEqual(hdr.get("X-Content-Type-Options"), "nosniff")
+            text = body.decode("utf-8")
+            self.assertIn("项目A", text)
+            self.assertIn("报销人签字", text)
+            st, d = sb.api("/api/invoice/checklist", {"paths": [], "format": "html"})
+            self.assertEqual(st, 200)
+            self.assertFalse(d["ok"])
+
     def test_ui_wires_search_selection_to_pack(self):
         h = web_ui.HTML
-        self.assertIn('id="ccpack"', h)
-        self.assertIn('id="ccsum"', h)
-        self.assertIn('id="cchdr"', h)
+        for token in ('id="ccpack"', 'id="ccexport"', 'id="ccsum"',
+                      'id="cchdr"', 'id="ccgroups"', 'data-i18n="v2.cc_groups"'):
+            self.assertIn(token, h)
         js = web_app_v2.JS_V2
-        for token in ("data-cc=", "CSEL", "CCPACK", "v2.cc_from_search", "v2.cc_sum"):
+        for token in ("data-cc=", "data-ccg=", "CSEL", "CCPACK", "ccPicked",
+                      "ccSelStats", "renderCC", "downloadPostAPI", "/api/invoice/checklist",
+                      "v2.cc_from_search", "v2.cc_sel_sum", "v2.cc_export_done"):
             self.assertIn(token, js)
-        for key in ("v2.cc_pack", "v2.cc_sum", "v2.cc_from_search", "v2.cc_no_eligible"):
+        for key in ("v2.cc_pack", "v2.cc_export", "v2.cc_sum", "v2.cc_sel_sum",
+                    "v2.cc_all_sum", "v2.cc_groups", "v2.cc_pick_first",
+                    "v2.cc_export_done", "v2.cc_bad_fmt",
+                    "v2.cc_from_search", "v2.cc_no_eligible"):
             self.assertIn(key, m.V2_STRINGS)
 
 
