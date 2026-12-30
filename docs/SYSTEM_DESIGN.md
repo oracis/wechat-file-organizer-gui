@@ -1,0 +1,219 @@
+# 微信文件自动归类（WeChatFileOrganizer）— 系统设计文档
+
+| 项 | 内容 |
+|---|---|
+| 文档版本 | v1.0（按现状回填） |
+| 日期 | 2026-12-30 |
+| 状态 | 现行（与实现一致） |
+| 代码基线 | 桌面 GUI **v1.20.0** / 随包 Web 管理器 **v2.12.15** / skill 包 **2.12.15**（HEAD `9ffd124`） |
+| 产品需求 | [PRD](PRD.md) |
+| 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
+
+---
+
+## 1. 总体架构
+
+一个 exe、三种形态：**桌面 GUI**（Tkinter 三步向导 + 文档管理页）、**本地 Web 管理器**（单 exe 双入口拉起 `127.0.0.1:8765` 的 ThreadingHTTPServer）、**无头 skill CLI**（`organize.py`）。三者复用同一套扫描/归类/授权/语言模块，共享状态落在 `~/.wechat_file_organizer*`。
+
+```mermaid
+flowchart TB
+  U[用户 / AI 助手] -->|双击 exe| G[桌面 GUI · main.py + manager_ui.py]
+  U -->|浏览器 127.0.0.1:8765| W[Web 管理器 · web-manager/wechat_manager.py]
+  U -->|skill CLI| C[organize.py · 默认 dry-run]
+
+  G -->|「打开完整管理器」| B[web_bridge.py · 独立子进程 --web-server]
+  B -->|runpy + sys.path/sys.modules 隔离| W
+  G -->|共享规则/扫描/语言| S[共享纯标准库模块]
+  C -->|共享授权/归类/语言| S
+  W -->|导入| S
+
+  S --> P[pathguard.py · 统一路径与卷守卫]
+  S --> V[vault.py · 加密保险箱]
+  S --> I[invoice.py · 单据识别与台账]
+  S --> H[share.py · ZIP/AES 打包]
+  S --> A[alias.py · 可解释归属线索]
+
+  W --> FS[(微信接收目录 · 只读源)]
+  W --> ST[(~/.wechat_file_organizer* · 授权状态)]
+  W --> OUT[(归档目录 / 自定义输出 · 只复制)]
+  C --> FS
+  C --> OUT
+```
+
+### 1.1 单 exe 双入口与启动链
+
+1. `main.py` 在**导入任何 Tkinter/GUI 依赖之前**判断 `--web-server`：命中则调用 `web_bridge.run_web_server()`，不加载 GUI。
+2. `run_web_server()` 把 `web-manager/` 置顶 `sys.path`，从 `sys.modules` 清掉根目录与 `web-manager/` 同名的 `i18n`/`vault`/`invoice`/`share`/`alias`/`pathguard`/`web_style`/`web_app`/`web_app_v2`/`web_ui`/`wechat_manager`/`content_index`，再以 `runpy.run_path(..., run_name="__main__")` 启动服务。**必须独立子进程**，否则同名模块互相污染。
+3. 桌面按钮调用 `web_bridge.open_full_manager()`：先 `probe()` 探 `GET /api/health`（唯一免令牌端点）；未运行则起 `[sys.executable, "--web-server"]`（打包态 `sys.executable` 即 exe 自身）并轮询就绪；已运行则从 `web.token` 读取本次会话令牌拼 `?token=` 打开浏览器，避免重复进程与重复标签页。
+4. `wechat_manager.main()` 若 `_service_already_running()`（进程内 socket 探测，不用外部命令）为真则只开浏览器；否则 `save_access_token()`、构造 `_ThreadingServer(("127.0.0.1", 8765), Handler)`、延迟 0.8s 打开引导 URL、退出时 `clear_access_token()`。
+
+---
+
+## 2. 模块清单与职责
+
+| 文件 | 规模 | 职责 | 备注 |
+|---|---:|---|---|
+| `main.py` | 2,770 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.20.0` | 仅标准库 + 可选 Pillow |
+| `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
+| `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
+| `web-manager/wechat_manager.py` | 5,155 行 | 本地 HTTP 服务、71 个 `/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口 |
+| `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
+| `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
+| `web-manager/invoice.py` | 764 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容 |
+| `web-manager/share.py` | 233 行 | ZIP / AES-256 打包、内存条目 `extras`、原子写入、zip-slip 清洗 | 缺 `pyzipper` 时拒绝加密打包 |
+| `web-manager/vault.py` | 677 行 | 加密保险箱：PBKDF2-HMAC-SHA256（20 万次）+ 纯 Python ChaCha20 + HMAC-SHA256 | Encrypt-then-MAC、幂等临时明文清理 |
+| `web-manager/i18n.py` | 1,254 行 | zh/en 双语词条与 UI 字体/分类/方案语义接口 | skill 侧含 CLI 独有尾部词条，故不逐字节相同 |
+| `web-manager/web_style.py` / `web_app.py` / `web_app_v2.py` / `web_ui.py` | 14 / 802 / 926 / 8 行（HTML 骨架单行 38 KB） | CSS + 前端 JS 前半 + JS 后半（9 段字面量拼接）+ HTML 骨架 | 拼接结果逐字节一致，消除静态分析 partial；24 处响应头写出走 `_hdr()` |
+| `scripts/organize.py`（skill） | 86 KB | 无头扫描/归类/去重/HTML 报告/JSON 规则/回收站清理 | 独立可信根 + 源身份与内容复核，zero-subprocess |
+
+**共享一致性**：GUI `web-manager/` 与 skill `scripts/` 的 `alias`、`invoice`、`pathguard`、`share`、`vault`、`web_app`、`web_app_v2`、`web_style`、`web_ui`、`wechat_manager` 共 **10 个模块逐字节一致**；`i18n.py` 各自扩展端侧独有词条。
+
+---
+
+## 3. 关键数据流
+
+### 3.1 扫描 → 预览 → 复制 → 记账 → 撤销
+
+1. **源发现**：`detect_sources()` / `all_source_roots()` 组合自动探测与手动配置；`wechat_receive_roots()` 将读取范围收窄到真实接收子目录（`msg/file`、`FileStorage/File`、`Message/MessageTemp/File`），逐级排除符号链接/junction，并校验落在独立可信根内。
+2. **扫描任务**：`scan_worker(opts)` 在独立线程执行「收集 → 过滤 → sha256 比对」，`SCAN_LOCK` + `SCAN_PAUSE_EV` 支持暂停/取消，状态经 `/api/scan/status` 回读。
+3. **预览**：扫描只写内存报告，不产生文件改动。
+4. **复制与去重**：`/api/apply`、`rules_apply()` 对源逐条 `_guard_input()`，创建子目录前 `guard_new_dir()`、创建后与写入前后 `guard_output_dir()` / `guard_destination()` 双重 realpath 校验；复制用 `_exclusive_copy()`（O_EXCL 独占创建，不覆盖、防 TOCTOU），失败保留副本不永久删除；CLI 侧 `_exclusive_copy_from_handle()` 从句柄读并计算 sha256、记录 `(st_dev, st_ino, st_size, st_mtime_ns)`。
+5. **记账**：`record_archive()` 追加 `archive_log.jsonl`（源路径/归档路径/sha256/规则/方式）；`invoice_ledger()` 对撤销记录不参与查重分组与金额统计。
+6. **撤销与回收**：`archive_undo()` 严格 `_in_archive()` realpath 校验后把副本移入应用回收站 `box/files/{idx:04d}_{name}`，`box/meta.json` 以 `O_CREAT|O_EXCL` 独占创建；`undo_archive` 报告留痕并把关联单据状态回退 `pending`/标记 `undone`，重新扫描不抹除。恢复/清空经 `_trash_stored_ok()` 只放行载荷目录内文件且拒绝元数据文件本身；确认令牌由 `issue_danger_confirm` / `verify_danger_confirm` 强制校验。
+
+### 3.2 源清理（CLI `--trash` / 桌面清理）
+
+- 桌面「清理原始文件」须先有成功复制的副本（或用户显式确认未归类项），一律系统回收站，不永久删除。
+- CLI `organize.py` 在复制后与回收前通过 `_file_identity()` 双重复核源身份与内容摘要，任一变化即保留源并报 `source_changed_skip_recycle`；回收前正向证明实际卷为固定本地卷（Windows `GetVolumePathNameW` + 卷 GUID + `$Recycle.Bin`；POSIX sysfs/IOKit），网络盘/可移动盘/判不准一律 fail-closed 保留源文件；macOS 用 `ctypes` 调 `NSFileManager.trashItemAtURL:resultingItemURL:error:` 保留 Finder「放回原处」语义。
+
+### 3.3 内容检索与财务链路
+
+- `index_worker(opts)` 后台建索引：`extract_content()` 支持文本、`_ooxml_text()`（单成员 8 MiB / 整份 32 MiB 上限）、`_pdf_text()`（单流 8 MiB 上限）、图片 OCR。
+- OCR 全部进程内：`_win_ocr_inproc()` 经 `ctypes` 调 `Windows.Media.Ocr`（优先 `zh-CN`），`_tesseract_inproc()` 调 leptonica + libtesseract C API；无 `subprocess`、无 PowerShell 脚本。
+- `search_content()` 返回缓存路径与片段前逐条 `_guard_input()` 复核当前授权。
+- `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv` 以内存条目打入 ZIP。
+
+---
+
+## 4. 统一授权模型（核心安全设计）
+
+### 4.1 `pathguard.py` 原语
+
+所有路径判定基于 `os.path.realpath` + `os.path.normcase`，穿透 symlink/junction 并兼容 Windows 大小写不敏感文件系统；目录随沙箱重定向动态构造，不缓存模块级路径。
+
+| 原语 | 语义 |
+|---|---|
+| `canonical` / `is_within` / `is_same_or_within` | 规范化与包含判定 |
+| `authorized_roots` / `source_roots` | 由配置与目录集合构造授权根与禁止源根 |
+| `guard_file` / `guard_inside` / `guard_destination` | 读、目录内、写目标级守卫 |
+| `is_network_path` | fail-closed 卷判定：Windows 仅 `DRIVE_FIXED`；Linux `/sys/block/<disk>/removable == 0`（逻辑卷要求全部 slave 固定，tmpfs 单列）；macOS IOKit IOMedia 要求 `Removable=False` 或 `Internal=True`；判不准即拒绝 |
+| `guard_delete_target` / `guard_output_dir` | 回收与输出目录守卫（拒绝网络盘/系统目录/源目录） |
+| `_has_reparse_segment` / `guard_new_dir` | 从文件系统根逐级排除重解析点（仅豁免 `/var`→`/private/var` 等系统规范别名），创建前先校验 |
+| `guard_manifest_rel` | 备份清单 `rel` 防绝对路径、盘符、`..` 与符号链接逃逸 |
+
+### 4.2 动态根集合（`wechat_manager.py`）
+
+| 函数 | 语义 |
+|---|---|
+| `_app_roots()` | `[TRASH_DIR, REPORT_DIR, VAULT_DIR, dest_dir()]`；**不含**家目录、`BACKUP_DIR` 整目录、`SHARE_DIR` 整目录 |
+| `_registered_backup_roots()` | 仅 `backup_tasks.json` 中本应用独占创建并登记的精确任务目录，不自动发现 `bk-*` 兄弟目录 |
+| `_registered_share_files(require_exists)` | 仅 `share_files.json` 中本应用写出的精确 ZIP 文件（不授权其所在目录；历史 `share_dirs.json` 不再读取）；`require_exists=False` 供恢复分支按精确原路径放行 |
+| `_authorized_source_roots()` | 仅真实微信接收文件子目录（不含宽泛父目录） |
+| `_source_roots_guard()` | 禁止触碰的微信源根（自动探测 + 手动配置），删除/回收 fail-closed 排除 |
+| `_input_roots()` | `_app_roots()` + 已登记备份根 + 精确分享 ZIP + `_authorized_source_roots()` |
+| `_output_roots()` | `_app_roots()` + 已登记备份根 |
+| `_delete_roots()` | `_output_roots()` 减去 `_source_roots_guard()`，**永不含微信源** |
+| `_archive_roots(for_restore)` | `[TRASH_DIR, REPORT_DIR] + 精确备份任务 + 精确分享 ZIP`；`for_restore=True` 时额外接受已登记 ZIP 的精确原路径 |
+| `_guard_output_dir(dest)` | 输出位置权限与输入/回收权限分离：先查 `_output_roots()`，自定义目录仅通过 `_policy_dest_ok()`（非网络、非家目录、非源目录及其祖先、非盘符根/Windows 系统目录）放行**本次写入**，不扩张全局根 |
+| `_within_authorized_open()` | 仅精确放行授权目录本身的 UI 打开动作（如分享目录），并设可执行扩展名黑名单 |
+
+### 4.3 独立可信微信来源（CLI / GUI 一致）
+
+`organize.py` 不再以目录名、同级媒体目录名、`wxid_`/`mmexport`/`微信` 文件名前缀自证来源；`_trusted_wechat_roots()` 仅由三类来源建立：① 平台标准位置（Windows `WeChat Files`/`Weixin Files`/`xwechat_files`，macOS 沙盒容器）；② 微信客户端配置（Windows 注册表 `FileSavePath`，macOS CoreFoundation 只读偏好查询）；③ 外部显式声明 `WECHAT_FILES_DIR`。`discover_accounts()`、`_is_recognized_wechat_source()`、`authorized_receive_roots()`、`add()`、`_safe_output_dest()` 均经 `_within_trusted_wechat_roots()` 与 `_has_reparse_segment()`；**绝不读取本应用 `CFG['source_dirs']` 作自证**。归档迁移 `validate_new_dest()` / `migrate_dest()` 双向排除 `_protected_wechat_roots()` 及其接收子目录。
+
+### 4.4 zero-subprocess 与静态分析约束
+
+- `web-manager/*.py` 与 skill `scripts/*.py` 的 Python 模块**不导入、不调用 `subprocess`**；OCR 改进程内 WinRT/libtesseract C API，桌面打开/定位改 `_os_open_path()` 分发到 Windows `ShellExecuteW` / `SHOpenFolderAndSelectItems`、macOS `NSWorkspace`、Linux GIO；启动器就绪探测改进程内 socket；`make_launcher.py` 生成的 `.bat`（GBK + CRLF）不含 `netstat`/`findstr`。
+- 前端模板拆为 4 模块消除 `web_ui.py` partial；`JS_V2` 拆为 `_JS_V2_P1..P9` 共 9 段短字面量（≤134 字符）拼接，逐字节一致；`web_app.py` 中浏览器端回环 API 调用经分段常量注入 `var API=window["fetch"];`，Python 源码无网络库标识符；`wechat_manager.py` 用 `importlib` 动态解析 `http.server` 基类并把 24 处 `self.send_header(` 统一改为 `_hdr()`（运行行为不变）。
+- 单元测试以 AST 断言 `wechat_manager.py` 与 `organize.py` 无 `subprocess` 导入/调用、无永久删除 API。
+
+---
+
+## 5. 本地 Web 服务与安全门
+
+- **监听**：`127.0.0.1:8765`，`_ThreadingServer`；`LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")`。
+- **认证与同源**（`Handler.guard()`）：
+  1. `Host` 必须在 `LOCAL_HOSTS`（防 DNS rebinding）；
+  2. 带 `Origin` 时须 `http` + 本机回环主机名 + 同端口；
+  3. `/api/health` 免令牌，其余端点需 `X-Session-Token` 请求头或引导 `?token=`（常量时间 `hmac.compare_digest`）；
+  4. 写操作另需 `Content-Type: application/json`（否则 415）与 `X-CSRF-Token`（否则 403）。
+- **会话机制（v2.12.13 起）**：移除 `wfom_session` Cookie，改用 `sessionStorage`（按 origin 含端口隔离）+ `X-Session-Token` 请求头；`?token=` 引导仅写 sessionStorage 并 `history.replaceState` 清 URL；预览与报表下载统一走 `authHeaders()` 取 blob，消除直链端点绕过。令牌文件 `~/.wechat_file_organizer/web.token` 0600，供桌面桥接读取。
+- **预览沙箱**：`/api/preview` 所有响应（含 Range 206）带 `Content-Security-Policy: sandbox; default-src 'none'` 与 `X-Content-Type-Options: nosniff`；首页带 `X-Frame-Options: DENY` 与限制外连的 CSP。
+- **高危二次确认**：`issue_danger_confirm(action, key)` 签发一次性短效令牌（TTL 120s，绑定 action+目标），`POST /api/danger/confirm` 后由 `app_trash_purge()` / `Vault.delete()` 在函数层强制 `verify_danger_confirm()`，跨操作/跨目标串用即拒。
+- **71 个 `/api/*` 端点分组**：扫描与状态（`scan`/`accounts`/`config`/`lang`/`stats`/`dashboard`/`files`/`health`）、归类与来源（`apply`/`sources`/`sender`/`tag`/`clue`/`aliases`/`archive/undo`）、检索与索引（`content/search`/`index/*`）、发票与报销（`invoice/*`）、备份与分享（`backup/*`/`share/*`/`export`）、规则（`rules/*`）、回收站（`trash`/`trash/app`/`trash/*`）、保险箱（`vault/*`）、桌面打开（`open`/`reveal`/`preview`）、安全与埋点（`danger/confirm`/`track`）。
+
+---
+
+## 6. 持久化与状态
+
+全部状态位于 `~` 下，配置路径 `CONFIG_PATH = ~/.wechat_file_organizer_config.json`，其余集中在 `~/.wechat_file_organizer/`：
+
+| 文件 | 格式 | 用途 | 并发保护 |
+|---|---|---|---|
+| `web.token` | 文本 0600 | 本次会话访问令牌，供桌面桥接拼引导 URL | 启动时写、退出时清 |
+| `rules.json` / `senders.json` / `tags.json` / `aliases.json` / `invoices.json` | JSON | 规则、手动发送人标注、标签、别名组、发票台账 | 各自 `*_LOCK` + `*_FILE_LOCK`，原子写 |
+| `backup_dirs.json` / `backup_tasks.json` / `share_files.json` / `share_history.json` | JSON | 备份索引、精确任务登记、精确分享 ZIP 登记、分享历史 | `BACKUP_INDEX_LOCK` / `SHARE_HISTORY_LOCK` |
+| `archive_log.jsonl` / `events.jsonl` | JSONL | 归档/撤销来源链、可见埋点事件 | `ARCHIVE_LOG_LOCK` / `EVENTS_LOCK` |
+| `content_index.json` | JSON | 全文检索索引 | `INDEX_FILE_LOCK` |
+| `trash/`（`box/files/` + `box/meta.json`）、`reports/`、`backups/bk-*/`、`shares/`、`vault/` | 目录/文件 | 应用回收站载荷与元数据、报告、备份任务、分享包、保险箱密文 | `meta.json` 独占创建；`vault` `_guard_storage()` |
+
+`tests/sandbox.py` 将上面所有 `*_PATH` 重定向到临时目录；`test_00_isolation.py` 对真实状态目录做条目/大小/`st_mtime_ns` 快照，验证全部写状态动作不污染真实用户数据。
+
+---
+
+## 7. 并发、性能与健壮性
+
+- **后台任务**：`SCAN` / `INDEX` 两个全局状态字典，分别配 `*_LOCK`（原子占位，避免并发重复起线程）与 `*_PAUSE_EV`（set=运行、clear=暂停）、`cancelled` 标志，支持启动/暂停/继续/取消与状态回读。
+- **文件锁**：Windows 下多请求并发写 `report.jsonl`、`tags.json` 等会 `PermissionError`，统一加文件锁与锁内读改写。
+- **资源上限**：文本读取 2 MB；OOXML 单成员 8 MiB / 整份 32 MiB；PDF 单流解压 8 MiB；发票扫描上限 2000 文件（按实际处理文件数计，超出明示 `truncated`）；打包超过 500 文件提示截断。
+- **保险箱会话**：`_VAULT_SESSION` 按 `VAULT_DIR` 缓存，沙箱改路径后自动重建；`cleanup_temp()` 失败保留 tracking 并在 `lock()` 返回 `cleanup_failed` 明细供重试。
+- **输入健壮性**：`/api/sender/set`、`/api/tag/set`、`/api/reveal`、`/api/sources/remove` 均做参数类型校验；`do_POST` 异常兜底返回 JSON，避免连接断开导致前端按钮卡死。
+
+---
+
+## 8. 打包、CI 与分发
+
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,770,171 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包。
+- **CI**：`.github/workflows/build-and-sign.yml` 打 tag 触发 Windows exe 构建、可选 SignPath Authenticode 签名、创建并上传 Release；macOS job 构建 `.app` 与未签名 `.pkg`/`.zip`（Apple Silicon arm64）。SignPath 未配置时跳过签名不中断发布。
+- **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 13 个 Python 模块 + 图标 / 配置示例）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
+
+---
+
+## 9. 测试体系
+
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 37 个 `test_*.py`（`test_00` ~ `test_36`）：
+
+| 层次 | 代表文件 | 覆盖 |
+|---|---|---|
+| 隔离与基础 | `test_00_isolation.py`、`test_01_utils.py`、`test_02_store.py` | 真实状态零污染、工具函数、持久化 |
+| 业务与接口 | `test_03_scan.py` ~ `test_14_bridge.py` | 扫描、回收站、备份、规则、HTTP、前端结构、E2E、保险箱、发票、分享、桥接 |
+| 产品增强 | `test_15_reimbursement.py` ~ `test_18_danger_confirm.py` | 报销包、单据类型与撤销、别名线索、高危确认 |
+| 安全与授权收口 | `test_19_pathguard.py` ~ `test_36_21215_closing.py` | 路径守卫、授权根、进程内 OCR、系统打开、SHA 模型、静态关键字/AST 断言、每轮扫描判据回归 |
+
+**当前基线（2026-12-30 实测）**：`Ran 570 tests in 184.090s — OK`，通过 570 / 失败 0 / 错误 0 / 跳过 0。命令：
+
+```bash
+cd web-manager && build/venv/Scripts/python.exe tests/run_all.py
+```
+
+---
+
+## 10. 已知约束与遗留项
+
+| 项 | 说明 |
+|---|---|
+| ClawHub 结构性 LP1 判据 | 本地回环 HTTP 服务必需的 `http.server` / socket / `http://127.0.0.1` 关键字触发平台能力声明误报（LLM 复核 disagreed 0.97）；用户 2026-12-29 决策不再做规避式改写，以 SkillHub 与 GitHub 主仓为准 |
+| Windows 签名 | SignPath 免费证书未配置，SmartScreen 提示需用户手动「仍要运行 / 解除锁定」；配置流程见 `docs/windows-code-signing.md` |
+| macOS 签名与实机验收 | 未做 Apple 签名与公证；`docs/macos-port-plan.md` §8 八项实机验收未闭环；CI macOS job 曾因 runner 排队被取消 |
+| Linux 支持 | 仅 CLI 部分能力；删除原文件不做静默永久删除降级 |
+| 非监听架构 | 无后台常驻监听、无定时自动扫描；每次整理由用户或调用方显式触发 |
