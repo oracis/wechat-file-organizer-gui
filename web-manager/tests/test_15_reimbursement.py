@@ -194,11 +194,17 @@ class TestReimbursementBackend(unittest.TestCase):
                 rec(p1, "a.pdf", 100.0, "12345671", status="reimbursed"),
                 rec(p2, "b.pdf", 200.0, "12345672"),
             ])
-            r = m.invoice_pack(paths=[p1], include_csv=False)
+            r = m.invoice_pack(paths=[p1], include_csv=False,
+                               include_print_html=False, include_xlsx=False)
             self.assertTrue(r["ok"], r)
             self.assertEqual(r["n"], 1)
             with zipfile.ZipFile(r["path"]) as z:
                 self.assertEqual(z.namelist(), ["发票/2026-12/a.pdf"])
+            r2 = m.invoice_pack(paths=[p1], include_csv=False)
+            self.assertTrue(r2["ok"], r2)
+            with zipfile.ZipFile(r2["path"]) as z:
+                self.assertIn("报销事项汇总打印页.html", z.namelist())
+                self.assertIn("报销对账表.xlsx", z.namelist())
 
     def test_pack_rejects_source_and_unlisted_files(self):
         with Sandbox() as sb:

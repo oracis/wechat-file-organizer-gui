@@ -858,6 +858,9 @@ _JS_V2_P9 = (
     "  post('/api/invoice/pack',{\n"
     "    paths:plan.paths,month:plan.month,title:document.getElementById('invpacktitle').value,\n"
     "    password:p1,include_csv:document.getElementById('invpackcsv').checked,\n"
+    "    event:document.getElementById('invpackevent').value,\n"
+    "    include_print_html:document.getElementById('invpackhtml').checked,\n"
+    "    include_xlsx:document.getElementById('invpackxlsx').checked,\n"
     "    mark_submitted:document.getElementById('invpackmark').checked\n"
     '  },function(d){\n'
     '    done();\n'

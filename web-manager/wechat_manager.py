@@ -1611,12 +1611,14 @@ def invoice_ledger_csv():
     return invoice.to_ledger_csv(load_invoices())
 
 
-def invoice_status(paths, status, note=""):
-    """更新发票报销状态（pending/submitted/reimbursed/excluded）与备注。
+def invoice_status(paths, status, note="", group=None, attach_to=None):
+    """更新发票报销状态（pending/submitted/reimbursed/excluded）、备注与事项/附单关联。
 
     只接受台账中已存在的归档副本路径；批量更新在同一把锁内读写，避免并发丢更新。
+    status 为空时仅更新备注/事项/关联；group / attach_to 为 None 表示不改动，
+    传空字符串表示清空对应字段。
     """
-    if status not in invoice.LEDGER_STATUSES:
+    if status and status not in invoice.LEDGER_STATUSES:
         return {"ok": False, "error": _v2t("v2.inv_bad_status"), "n": 0}
     if isinstance(paths, str):
         paths = [paths]
@@ -1631,9 +1633,22 @@ def invoice_status(paths, status, note=""):
                 continue
             p = str(x.get("path") or "")
             if p and os.path.abspath(p) in targets and not x.get("undone"):
-                x["status"] = status
+                if status:
+                    x["status"] = status
                 if isinstance(note, str) and note.strip():
                     x["note"] = note.strip()[:200]
+                if group is not None:
+                    g = invoice._clean_group(group)
+                    if g:
+                        x["group"] = g
+                    else:
+                        x.pop("group", None)
+                if attach_to is not None:
+                    a = invoice._clean_group(attach_to, 260)
+                    if a and a != p:
+                        x["attach_to"] = a
+                    else:
+                        x.pop("attach_to", None)
                 n += 1
         if n:
             if not save_invoices(items):
@@ -1644,12 +1659,15 @@ def invoice_status(paths, status, note=""):
 
 
 def invoice_pack(paths=None, month="", title="", password="",
-                 include_csv=True, mark_submitted=False):
-    """一键报销包：把待报销发票原件 + 台账 CSV 打成单个 ZIP（可 AES 加密）。
+                 include_csv=True, mark_submitted=False, event="",
+                 include_print_html=True, include_xlsx=True):
+    """一键报销包：原件 + 台账 CSV + A4 打印页 + 多 Sheet 对账表打成单个 ZIP（可 AES 加密）。
 
     paths 为空时自动挑「待报销、非重复、有金额」的发票；指定 month 时只挑该月。
+    event 为本次统一报销事项名（留空则按单据显式 group 或「月份 · 往来方」分组）。
     安全门：只接受台账中存在、且位于归档目录内的真实副本，绝不打包微信源文件；
     密码保护复用分享模块的 AES 能力与原子写入，缺 pyzipper 时拒绝明文降级。
+    打印页与 xlsx 均在内存中生成，不落临时文件，也不含外部资源。
     """
     month = str(month or "").strip()
     led = invoice_ledger()
@@ -1708,12 +1726,23 @@ def invoice_pack(paths=None, month="", title="", password="",
     if include_csv:
         csv_text = invoice.to_ledger_csv(valid)
         extras.append({"name": "报销台账.csv", "data": csv_text.encode("utf-8")})
+    groups = invoice.reimburse_groups(valid, event=event)
+    if include_print_html:
+        html_text = invoice.to_print_html(valid, title=title or "报销事项汇总", event=event)
+        extras.append({"name": "报销事项汇总打印页.html", "data": html_text.encode("utf-8")})
+    if include_xlsx:
+        extras.append({"name": "报销对账表.xlsx", "data": invoice.to_xlsx(
+            valid, title=title or "报销对账表", event=event)})
 
     res = share.build_zip(src_paths, out_path, names=names, rels=rels,
                           password=password, extras=extras)
     res["truncated"] = truncated
     res["month"] = month
+    res["event"] = invoice._clean_group(event)
+    res["group_count"] = len(groups)
     res["csv"] = bool(include_csv)
+    res["print_html"] = bool(include_print_html)
+    res["xlsx"] = bool(include_xlsx)
     if res.get("ok"):
         _remember_share_file(res.get("path") or out_path)
         _share_history_add({
@@ -1728,9 +1757,12 @@ def invoice_pack(paths=None, month="", title="", password="",
                      [{"path": x["path"], "size": x.get("size", 0)} for x in res["files"]],
                      res.get("failed", []),
                      {"zip": out_path, "encrypted": res["encrypted"],
-                      "month": month, "csv": bool(include_csv)})
+                      "month": month, "csv": bool(include_csv),
+                      "event": res["event"], "groups": len(groups),
+                      "print_html": bool(include_print_html), "xlsx": bool(include_xlsx)})
         track_event("reimbursement_pack", n=res["n"], bytes=res["bytes"],
-                    encrypted=bool(res["encrypted"]), month=month)
+                    encrypted=bool(res["encrypted"]), month=month,
+                    groups=len(groups))
         if mark_submitted:
             done = invoice_status([x["path"] for x in valid], "submitted")
             res["marked"] = done.get("n", 0)
@@ -4313,6 +4345,10 @@ V2_STRINGS = {
     "v2.inv_pack_name": {"zh": "包名", "en": "Package name"},
     "v2.inv_pack_name_ph": {"zh": "留空自动生成", "en": "Leave empty to auto-generate"},
     "v2.inv_pack_csv": {"zh": "附「报销台账.csv」", "en": "Include reimbursement ledger CSV"},
+    "v2.inv_pack_event": {"zh": "报销事项（可选）", "en": "Reimbursement event (optional)"},
+    "v2.inv_pack_event_ph": {"zh": "留空则按「月份 · 往来方」自动分组", "en": "Blank: group automatically by month and counterparty"},
+    "v2.inv_pack_html": {"zh": "附「报销事项汇总打印页.html」（浏览器打印为 A4 PDF）", "en": "Include A4 print page HTML (print to PDF in browser)"},
+    "v2.inv_pack_xlsx": {"zh": "附「报销对账表.xlsx」（多 Sheet 对账表）", "en": "Include multi-sheet reconciliation XLSX"},
     "v2.inv_pack_mark": {"zh": "打包后把包内发票标为「已提交」", "en": "Mark packed invoices as submitted"},
     "v2.inv_pack_go": {"zh": "生成报销包", "en": "Create pack"},
     "v2.inv_pack_working": {"zh": "正在打包…", "en": "Packing…"},
@@ -5034,15 +5070,23 @@ class Handler(_BaseHandler):
                 ok = save_invoices([])
             return self.send_json({"ok": ok})
         if path == "/api/invoice/status":
+            kw = {}
+            if "group" in data:
+                kw["group"] = data.get("group")
+            if "attach_to" in data:
+                kw["attach_to"] = data.get("attach_to")
             return self.send_json(invoice_status(data.get("paths") or data.get("path"),
                                                  str(data.get("status", "")),
-                                                 str(data.get("note", ""))))
+                                                 str(data.get("note", "")), **kw))
         if path == "/api/invoice/pack":
             return self.send_json(invoice_pack(
                 paths=data.get("paths"), month=str(data.get("month", "")),
                 title=str(data.get("title", "")), password=str(data.get("password", "")),
                 include_csv=bool(data.get("include_csv", True)),
-                mark_submitted=bool(data.get("mark_submitted", False))))
+                mark_submitted=bool(data.get("mark_submitted", False)),
+                event=str(data.get("event", "")),
+                include_print_html=bool(data.get("include_print_html", True)),
+                include_xlsx=bool(data.get("include_xlsx", True))))
         if path == "/api/apply":
             # v2.12.4：源与目标均强制 realpath 授权，拒绝任意外部文件与符号链接逃逸
             raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)]

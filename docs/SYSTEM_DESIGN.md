@@ -100,7 +100,8 @@ flowchart TB
 - `index_worker(opts)` 后台建索引：`extract_content()` 支持文本、`_ooxml_text()`（单成员 8 MiB / 整份 32 MiB 上限）、`_pdf_text()`（单流 8 MiB 上限）、图片 OCR。
 - OCR 全部进程内：`_win_ocr_inproc()` 经 `ctypes` 调 `Windows.Media.Ocr`（优先 `zh-CN`），`_tesseract_inproc()` 调 leptonica + libtesseract C API；无 `subprocess`、无 PowerShell 脚本。
 - `search_content()` 返回缓存路径与片段前逐条 `_guard_input()` 复核当前授权。
-- `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv` 以内存条目打入 ZIP。
+- `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv`、`报销事项汇总打印页.html`、`报销对账表.xlsx` 以内存条目打入 ZIP（可选 AES-256，缺 `pyzipper` 拒绝明文降级）。
+- 交付包纯计算层在 `invoice.py`：`reimburse_groups()` 按「打包统一 `event` > 单据显式 `group` > 月份·往来方」分组，附单按「显式 `attach_to` > 同事项非发票单据随附」关联，附单金额不重复计入事项合计；`to_print_html()` 生成单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本，浏览器打印即 PDF）；`to_xlsx()` 用 `zipfile` + OOXML 写 4 Sheet 对账表（文本一律 `inlineStr` + 公式注入转义、金额列数值、首行冻结），零第三方依赖、不落临时文件。
 
 ---
 
@@ -201,7 +202,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 38 个 `test_*.py`（`test_00` ~ `test_37`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 39 个 `test_*.py`（`test_00` ~ `test_38`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -210,8 +211,9 @@ flowchart TB
 | 产品增强 | `test_15_reimbursement.py` ~ `test_18_danger_confirm.py` | 报销包、单据类型与撤销、别名线索、高危确认 |
 | 安全与授权收口 | `test_19_pathguard.py` ~ `test_36_21215_closing.py` | 路径守卫、授权根、进程内 OCR、系统打开、SHA 模型、静态关键字/AST 断言、每轮扫描判据回归 |
 | 可选增量游标 | `test_37_incremental_cursor.py` | 游标原子读写与校验、dry-run 不写、未变更跳过/内容变更重扫/仅 mtime 变化、损坏 fail-safe、授权根外投毒过滤 |
+| 报销交付包 | `test_38_reimbursement_delivery.py` | 事项分组优先级、附单关联与金额不重复计数、A4 打印页离线与注入转义、xlsx OOXML 结构与公式注入转义、打包开关与 AES 加密、状态/打包 API |
 
-**当前基线（2026-12-30 实测）**：`Ran 575 tests in 149.755s — OK`，通过 575 / 失败 0 / 错误 0 / 跳过 0。命令：
+**当前基线（2026-12-30 实测）**：`Ran 584 tests in 146.403s — OK`，通过 584 / 失败 0 / 错误 0 / 跳过 0。命令：
 
 ```bash
 cd web-manager && build/venv/Scripts/python.exe tests/run_all.py

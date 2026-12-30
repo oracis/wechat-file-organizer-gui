@@ -11,6 +11,12 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### P1-2 报销交付包升级（事项分组 / 附单关联 / A4 打印页 / 多 Sheet 对账表）
+- `invoice.py` 新增纯计算函数 `reimburse_groups()` / `to_print_html()` / `to_xlsx()`：报销事项分组按「打包统一事项 > 单据显式 `group` > 月份·往来方自动分组」三级优先级，附单关联按「显式 `attach_to` > 同事项非发票单据随附」保守判定，附单金额不重复计入事项合计；`to_print_html()` 产出单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本、签字栏，浏览器打印即 PDF）；`to_xlsx()` 用纯标准库 `zipfile` + OOXML 生成 4 Sheet 对账表（事项汇总 / 单据明细 / 按月汇总 / 查重提示），文本一律 `inlineStr` 并做公式注入转义，金额列写数值并冻结首行。
+- `wechat_manager.py`：`invoice_pack()` 新增 `event` / `include_print_html` / `include_xlsx` 参数（默认附带两份新交付物，原件目录 `发票/<月份>/` 与 `报销台账.csv` 保持不变）；`invoice_status()` 支持 `group` / `attach_to` 设置与清空（status 为空时仅改元数据）；`/api/invoice/status` 与 `/api/invoice/pack` 透传新字段；前端打包弹窗补「报销事项」输入框与两份交付物复选框（双语词条入 `V2_STRINGS`）。
+- 安全边界不变：新交付物全部在内存中生成并作为 ZIP 内存条目写入，不落临时文件；仍只接受台账内且位于归档目录、经 `_guard_input()` 复核的真实副本；AES-256 加密包内两份交付物同样加密，缺 `pyzipper` 拒绝明文降级。
+- 新增 `web-manager/tests/test_38_reimbursement_delivery.py` 9 例（分组优先级、附单关联与金额不重复计数、HTML 注入与 A4/offline 断言、xlsx 结构与 XML/公式转义、打包默认与开关、AES 加密、状态 API 与打包 API）；同步更新 `test_15_reimbursement.py` 精确列表断言与 `test_28_tp4_lp1_ae1.py` 的 `JS_V2_SHA256` 黄金指纹；全量测试 **584 例通过，0 失败 / 0 错误 / 0 跳过**。
+
 ### P1-1 可选增量游标（CLI，默认关闭）
 - `organize.py` 新增 `--incremental` / `--cursor FILE`：记录 `(路径, mtime_ns, size, sha256)` 到精确游标文件（默认 `~/.wechat_file_organizer_cursor.json`），只处理新增或变更文件；`(mtime_ns, size)` 一致直接跳过哈希，仅 mtime 变化则重算 sha256 并在内容未变时刷新时间戳。
 - 安全边界：游标损坏/版本不符 fail-safe 回退全量扫描；按 `authorized_receive_roots()` 过滤授权根外条目防投毒；复制失败或已成功回收的源移出游标；仅 `--apply` 后原子写（`tmp` + `os.replace`），dry-run 不写游标；授权根与回收站 fail-closed 守卫不变。
