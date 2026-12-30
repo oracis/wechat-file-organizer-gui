@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-30 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4 未发布增强（607 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 未发布增强（612 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -174,7 +174,7 @@ flowchart TB
 - **会话机制（v2.12.13 起）**：移除 `wfom_session` Cookie，改用 `sessionStorage`（按 origin 含端口隔离）+ `X-Session-Token` 请求头；`?token=` 引导仅写 sessionStorage 并 `history.replaceState` 清 URL；预览与报表下载统一走 `authHeaders()` 取 blob，消除直链端点绕过。令牌文件 `~/.wechat_file_organizer/web.token` 0600，供桌面桥接读取。
 - **预览沙箱**：`/api/preview` 所有响应（含 Range 206）带 `Content-Security-Policy: sandbox; default-src 'none'` 与 `X-Content-Type-Options: nosniff`；首页带 `X-Frame-Options: DENY` 与限制外连的 CSP。
 - **高危二次确认**：`issue_danger_confirm(action, key)` 签发一次性短效令牌（TTL 120s，绑定 action+目标），`POST /api/danger/confirm` 后由 `app_trash_purge()` / `Vault.delete()` 在函数层强制 `verify_danger_confirm()`，跨操作/跨目标串用即拒。
-- **71 个 `/api/*` 端点分组**：扫描与状态（`scan`/`accounts`/`config`/`lang`/`stats`/`dashboard`/`files`/`health`）、归类与来源（`apply`/`sources`/`sender`/`tag`/`clue`/`aliases`/`archive/undo`）、检索与索引（`content/search`/`index/*`）、发票与报销（`invoice/*`）、备份与分享（`backup/*`/`share/*`/`export`）、规则（`rules/*`）、回收站（`trash`/`trash/app`/`trash/*`）、保险箱（`vault/*`）、桌面打开（`open`/`reveal`/`preview`）、安全与埋点（`danger/confirm`/`track`）。
+- **71 个 `/api/*` 端点分组**：扫描与状态（`scan`/`accounts`/`config`/`lang`/`stats`/`dashboard`/`files`/`health`）、归类与来源（`apply`/`sources`/`sender`/`tag`/`clue`/`aliases`/`archive/undo`）、检索与索引（`content/search` 关联发票台账返回 `invoice` 摘要与 `reimbursable` 汇总、`index/*`）、发票与报销（`invoice/*`）、备份与分享（`backup/*`/`share/*`/`export`）、规则（`rules/*`）、回收站（`trash`/`trash/app`/`trash/*`）、保险箱（`vault/*`）、桌面打开（`open`/`reveal`/`preview`）、安全与埋点（`danger/confirm`/`track`）。
 
 ---
 
@@ -229,7 +229,7 @@ flowchart TB
 | 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
 | 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API、CLI 三条扫描入口与 Web 文件枚举跳过源目录内误放的 `.ocr.txt` |
 
-**当前基线（2026-12-30 实测）**：`Ran 607 tests in 158.699s — OK`，通过 607 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：`Ran 612 tests in 154.692s — OK`，通过 612 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py
@@ -242,7 +242,7 @@ cd web-manager && python tests/run_all.py
 | 项 | 说明 |
 |---|---|
 | ClawHub 结构性 LP1 判据 | 本地回环 HTTP 服务必需的 `http.server` / socket / `http://127.0.0.1` 关键字触发平台能力声明误报（LLM 复核 disagreed 0.97）；用户 2026-12-29 决策不再做规避式改写，以 SkillHub 与 GitHub 主仓为准 |
-| Windows 签名 | 未做 Authenticode 签名，SmartScreen 提示需用户手动「仍要运行 / 解除锁定」 |
-| macOS 签名与实机验收 | 未做 Apple 签名与公证；`docs/macos-port-plan.md` §8 八项实机验收未闭环 |
+| Windows 签名 | 按 2026-12-31 口径**不实施** Authenticode 签名；SmartScreen 提示需用户手动「仍要运行 / 解除锁定」 |
+| macOS 签名与实机验收 | 按同一口径**不实施** Apple 签名与公证，也不实施 `docs/macos-port-plan.md` §8 八项实机验收 |
 | Linux 支持 | 仅 CLI 部分能力；删除原文件不做静默永久删除降级 |
 | 非监听架构 | 无后台常驻监听、无定时自动扫描；每次整理由用户或调用方显式触发 |

@@ -11,6 +11,11 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### P2-3 检索即报销（内容检索结果直达报销包）
+- `wechat_manager.py`（双端共享）：新增 `search_reimbursable()`，在 `search_content()` 结果上逐条关联发票台账，输出 `invoice` 摘要（金额/月份/状态/事项/类型/可报销标记）与 `reimbursable` 汇总（可报销路径、主单据金额合计、附单金额、事项分组）；`GET /api/content/search` 改为返回该结构，保持 `query`/`results`/`count` 兼容。金额按 `reimburse_groups()` 主单据口径、附单不重复计入；已提交/重复/已撤销/非归档单据不可勾选。
+- `web_ui.py`、`web_app_v2.py`、`V2_STRINGS`：内容检索结果增加勾选列、每行金额与事项摘要、全选框、「可报销 N 份 · 事项 G 个 · 合计 ¥M」统计与「从检索结果打包报销」按钮；勾选结果或全部可报销结果经 `openInvPack(paths)` 预置到现有报销包弹窗（单一事项分组时自动带入事项名），打包成功后清空检索勾选；新增 4 条双语词条。
+- 理由与证据：此前全文检索与发票台账割裂，搜到单据后需切页逐条找行；现在「搜到即能报」，复用 `invoice_pack()` 全部能力（A4 打印页 + 4 Sheet xlsx + CSV + 可选 AES-256 + 标记已提交），不引入外部依赖或常驻服务。新增 `web-manager/tests/test_41_search_to_reimburse.py` 5 例（台账关联与事项金额、排除已提交/重复/撤销、授权复核、HTTP 检索→打包全链路、前端静态断言），同步更新 `test_28_tp4_lp1_ae1.py` 的 `JS_V2_SHA256`；全量 **612 例通过，0 失败 / 0 错误 / 0 跳过**（155.7s），10 个共享模块双端逐字节一致。
+
 ### 桌面 GUI v1.21.0：随包 Web 管理器同步并重新打包 exe
 - `main.py`：`APP_VERSION` 由 `1.20.0` 升至 `1.21.0`，顶部版本说明补 v1.21.0 条目；理由是把 P1-1～P1-4 与侧车扫描补强随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
 - 重新打包 `dist/WeChatFileOrganizer.exe`（22,528,014 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`，`PYZ.pyz` 含 `http.server` 与 `webbrowser`。

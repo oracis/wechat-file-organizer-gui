@@ -1737,6 +1737,54 @@ def search_content(q, limit=200):
     return out[:limit]
 
 
+def search_reimbursable(q, limit=200):
+    """内容检索关联发票台账：每条结果带报销摘要，并汇总可报销单据与事项分组。
+
+    复用 search_content 的逐条授权复核与 invoice_pack 的台账/归档安全门；
+    金额合计按 reimburse_groups 的主单据口径，附单不重复计入。
+    """
+    results = search_content(q, limit=limit)
+    by_path = {}
+    for x in (invoice_ledger().get("items") or []):
+        if isinstance(x, dict) and isinstance(x.get("path"), str) and x["path"]:
+            by_path[os.path.abspath(x["path"])] = x
+    picked = []
+    for r in results:
+        rec = by_path.get(os.path.abspath(r["path"]))
+        if not isinstance(rec, dict) or rec.get("undone"):
+            r["invoice"] = None
+            continue
+        ok = (rec.get("status") == "pending" and not rec.get("dup_of")
+              and (rec.get("amount") or 0) > 0
+              and _in_archive(rec.get("path"))
+              and not _within_protected_wechat(rec["path"]))
+        r["invoice"] = {
+            "amount": rec.get("amount") or 0,
+            "month": rec.get("month") or "",
+            "status": rec.get("status") or "",
+            "group": rec.get("group") or "",
+            "dup_of": rec.get("dup_of") or "",
+            "doc_type": rec.get("doc_type") or "",
+            "seller": rec.get("seller") or "",
+            "eligible": bool(ok),
+        }
+        if ok:
+            picked.append(rec)
+    groups = invoice.reimburse_groups(picked) if picked else []
+    return {
+        "query": q, "results": results, "count": len(results),
+        "reimbursable": {
+            "paths": [x["path"] for x in picked],
+            "count": len(picked),
+            "amount": round(sum(g.get("amount") or 0 for g in groups), 2),
+            "attachment_amount": round(sum(g.get("attachment_amount") or 0 for g in groups), 2),
+            "groups": [{"name": g.get("name", ""), "count": g.get("count", 0),
+                        "amount": g.get("amount", 0), "auto": bool(g.get("auto"))}
+                       for g in groups],
+        },
+    }
+
+
 # ---------------- v2.7: 发票识别与金额提取 ----------------
 def load_invoices():
     """读取已识别的发票结果。"""
@@ -4892,6 +4940,11 @@ V2_STRINGS = {
     "v2.inv_pack_pv": {"zh": "共 {n} 张发票，合计 {m}", "en": "{n} invoice(s), total {m}"},
     "v2.inv_pack_no_valid": {"zh": "没有可打包的待报销发票，请先扫描或调整筛选", "en": "No eligible pending invoices. Scan invoices or adjust filters first."},
     "v2.inv_pack_done": {"zh": "报销包已生成：{name}（{n} 张发票）", "en": "Reimbursement pack created: {name} ({n} invoice(s))"},
+    # P2-3 检索即报销：内容检索结果直接勾选并生成报销包
+    "v2.cc_pack": {"zh": "从检索结果打包报销", "en": "Pack from search"},
+    "v2.cc_sum": {"zh": "可报销 {n} 份 · 事项 {g} 个 · 合计 {m}", "en": "{n} reimbursable · {g} group(s) · total {m}"},
+    "v2.cc_from_search": {"zh": "来自内容检索：{n} 份单据，合计 {m}", "en": "From search: {n} doc(s), total {m}"},
+    "v2.cc_no_eligible": {"zh": "当前检索结果没有可报销单据", "en": "No reimbursable documents in these results"},
     # v2.11 单据类型扩展与一键撤销归档
     "v2.undo_sel": {"zh": "撤销归档", "en": "Undo archive"},
     "v2.undo_row": {"zh": "撤销", "en": "Undo"},
@@ -5124,8 +5177,7 @@ class Handler(_BaseHandler):
         if path == "/api/content/search":
             qs = parse_qs(urlparse(self.path).query)
             q = qs.get("q", [""])[0]
-            results = search_content(q)
-            return self.send_json({"query": q, "results": results, "count": len(results)})
+            return self.send_json(search_reimbursable(q))
         if path == "/api/accounts":
             return self.send_json({"accounts": enumerate_accounts()})
         if path == "/api/senders":

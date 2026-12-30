@@ -507,7 +507,7 @@ _JS_V2_P5 = (
     '};\n'
     '\n'
     '// ---- P2: 内容检索 / OCR 索引 ----\n'
-    "var IDX=null,CRES=[],CQUERY='';\n"
+    "var IDX=null,CRES=[],CQUERY='',CSEL=new Set(),CREIMB=null,CCPACK=null;\n"
     'function setIndexUI(st){\n'
     '  IDX=st||{};\n'
     '  var running=!!IDX.running;\n'
@@ -549,7 +549,10 @@ _JS_V2_P6 = (
     "  document.getElementById('ec').style.display=CRES.length?'none':'';\n"
     '  tb.innerHTML=CRES.map(function(x){\n'
     "    var cls=x.source==='ocr'?'t-videos':(x.source==='pdf'?'t-documents':'t-images');\n"
-    '    return \'<tr><td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)+\'</td>\'+\n'
+    "    var inv=x.invoice||null,ok=!!(inv&&inv.eligible);\n"
+    "    var meta=ok?('<div class=\"mut\" style=\"font-size:11px\">'+esc(invMoney(inv.amount||0))+' · '+esc(inv.group||inv.month||'')+'</div>'):'';\n"
+    "    return '<tr><td><input type=\"checkbox\" class=\"ccsel\" data-cc=\"'+esc(x.path)+'\"'+(ok?(CSEL.has(x.path)?' checked':''):' disabled')+'></td>'+\n"
+    '      \'<td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)+meta+\'</td>\'+\n'
     '      \'<td class="snippet">\'+highlight(x.snippet)+\'</td>\'+\n'
     '      \'<td><span class="tag \'+cls+\'">\'+esc(T(\'v2.src_\'+x.source))+\'</span></td>\'+\n'
     '      \'<td><span class="tag t-\'+esc(x.cat)+\'">\'+esc(T(\'cat.\'+x.cat))+\'</span></td>\'+\n'
@@ -560,7 +563,21 @@ _JS_V2_P6 = (
     'data-cr="\'+esc(x.path)+\'">\'+esc(T(\'v2.locate\'))+\'</butt'
     "on></td></tr>';\n"
     "  }).join('');\n"
+    "  var r=(CREIMB&&CREIMB.reimbursable)||{count:0,amount:0,groups:[]};\n"
+    "  document.getElementById('ccsum').textContent=r.count?T('v2.cc_sum',{n:r.count,g:r.groups.length,m:invMoney(r.amount)}):'';\n"
+    "  var hd=document.getElementById('cchdr');\n"
+    "  if(hd)hd.checked=!!(CRES.length&&CRES.every(function(x){return !x.invoice||!x.invoice.eligible||CSEL.has(x.path)}));\n"
     '}\n'
+    "document.getElementById('tc').onchange=function(e){\n"
+    "  var c=e.target.closest('[data-cc]');if(!c||c.disabled)return;\n"
+    '  if(c.checked)CSEL.add(c.dataset.cc);else CSEL.delete(c.dataset.cc);\n'
+    '  renderC();\n'
+    '};\n'
+    "document.getElementById('cchdr').onchange=function(){\n"
+    '  var on=this.checked;\n'
+    '  CRES.forEach(function(x){if(x.invoice&&x.invoice.eligible){if(on)CSEL.add(x.path);else CSEL.delete(x.path)}});\n'
+    '  renderC();\n'
+    '};\n'
     "document.getElementById('tc').onclick=function(e){\n"
     "  var d=e.target.closest('[data-cd]'),o=e.target.closest('[data-co]'),r=e.target.closest('[data-cr]');\n"
     '  if(d){\n'
@@ -586,17 +603,24 @@ _JS_V2_P6 = (
     "document.getElementById('idxcancel').onclick=function(){post('/api/index/cancel',{},function(){pollIndex()})};\n"
     "document.getElementById('qcsearch').onclick=function(){searchContent()};\n"
     "document.getElementById('qc').onkeydown=function(e){if(e.key==='Enter')searchContent()};\n"
-    "document.getElementById('qcclear').onclick=function(){document.getElementById('qc').value='';CRES=[];CQUERY=''"
-    ";renderC();document.getElementById('ccount').textContent=''};\n"
+    "document.getElementById('qcclear').onclick=function(){document.getElementById('qc').value='';CRES=[];CQUERY='';CSEL.clear();CREIMB=null;CCPACK=null;"
+    "renderC();document.getElementById('ccount').textContent='';document.getElementById('ccsum').textContent=''};\n"
     'function searchContent(){\n'
     "  CQUERY=document.getElementById('qc').value.trim();\n"
-    "  if(!CQUERY){CRES=[];renderC();document.getElementById('ccount').textContent='';return}\n"
+    "  if(!CQUERY){CRES=[];CSEL.clear();CREIMB=null;CCPACK=null;renderC();document.getElementById('ccount').textContent='';document.getElementById('ccsum').textContent='';return}\n"
     "  api('/api/content/search?q='+encodeURIComponent(CQUERY),function(d){\n"
-    '    CRES=d.results||[];\n'
+    '    CRES=d.results||[];CREIMB=d;\n'
+    '    var eligible=(d.reimbursable&&d.reimbursable.paths)||[];\n'
+    '    CSEL=new Set(eligible.filter(function(p){return CSEL.has(p)}));\n'
     "    document.getElementById('ccount').textContent=T('v2.content_count',{n:d.count||0});\n"
     '    renderC();\n'
     '  });\n'
     '}\n'
+    "document.getElementById('ccpack').onclick=function(){\n"
+    '  var paths=CSEL.size?Array.from(CSEL):((CREIMB&&CREIMB.reimbursable&&CREIMB.reimbursable.paths)||[]);\n'
+    "  if(!paths.length){toast(T('v2.cc_no_eligible'));return}\n"
+    '  openInvPack(paths);\n'
+    '};\n'
     "var ls=document.getElementById('langsel');ls.value=LANG;\n"
     "ls.onchange=function(){post('/api/lang',{lang:this.value},function(d){if(!d.ok){toast(T('web.err_request'));re"
     'turn}LANG=d.lang;applyI18n()})};\n'
@@ -801,22 +825,26 @@ _JS_V2_P8 = (
     '}\n'
     "function loadInvoices(){api('/api/invoice/ledger',setInvoiceLedger)}\n"
     'function invPackPlan(){\n'
-    "  var sel=INVLIST.filter(function(x){return INVSEL.has(x.path)&&!x.undone&&!x.dup_of&&x.status==='pending'&&(x"
+    "  var sel=INVLIST.filter(function(x){return (CCPACK?CCPACK.indexOf(x.path)>=0:INVSEL.has(x.path))&&!x.undone&&!x.dup_of&&x.status==='pending'&&(x"
     '.amount||0)>0});\n'
-    "  if(sel.length)return {paths:sel.map(function(x){return x.path}),month:'',items:sel};\n"
+    "  if(sel.length)return {paths:sel.map(function(x){return x.path}),month:'',items:sel,from_search:!!CCPACK};\n"
     "  var mo=document.getElementById('invmonth').value;\n"
     '  var auto=INVLIST.filter(function(x){\n'
     "    return !x.undone&&x.status==='pending'&&!x.dup_of&&(x.amount||0)>0&&(!mo||x.month===mo);\n"
     '  });\n'
     '  return {paths:[],month:mo,items:auto};\n'
     '}\n'
-    'function openInvPack(){\n'
+    'function openInvPack(override){\n'
+    '  CCPACK=Array.isArray(override)?override:null;\n'
     '  var plan=invPackPlan();\n'
-    "  document.getElementById('invpackhint').textContent=plan.paths.length?T('v2.inv_pack_sel'):\n"
-    "    (plan.month?T('v2.inv_pack_month',{m:plan.month}):T('v2.inv_pack_auto'));\n"
     '  var sum=0;plan.items.forEach(function(x){sum+=(x.amount||0)});\n'
-    "  document.getElementById('invpackpv').textContent=T('v2.inv_pack_pv',{n:plan.items.length,m:invMoney(Math.rou"
-    'nd(sum*100)/100)});\n'
+    "  var total=invMoney(Math.round(sum*100)/100);\n"
+    "  document.getElementById('invpackhint').textContent=CCPACK?T('v2.cc_from_search',{n:plan.items.length,m:total}):\n"
+    "    (plan.paths.length?T('v2.inv_pack_sel'):\n"
+    "    (plan.month?T('v2.inv_pack_month',{m:plan.month}):T('v2.inv_pack_auto')));\n"
+    "  document.getElementById('invpackpv').textContent=T('v2.inv_pack_pv',{n:plan.items.length,m:total});\n"
+    "  var ev=document.getElementById('invpackevent');\n"
+    "  if(CCPACK&&!ev.value&&CREIMB&&CREIMB.reimbursable&&CREIMB.reimbursable.groups&&CREIMB.reimbursable.groups.length===1)ev.value=CREIMB.reimbursable.groups[0].name;\n"
     "  document.getElementById('invpackmask').classList.add('on');\n"
     '}\n'
     "document.getElementById('invscan').onclick=function(){\n"
@@ -847,7 +875,7 @@ _JS_V2_P9 = (
     "  post('/api/invoice/clear',{},function(d){if(d.ok){INVSEL.clear();setInvoiceLedger({items:[]})}});\n"
     '};\n'
     "document.getElementById('invpack').onclick=openInvPack;\n"
-    "document.getElementById('invpackcancel').onclick=function(){document.getElementById('invpackmask').classList.r"
+    "document.getElementById('invpackcancel').onclick=function(){CCPACK=null;document.getElementById('invpackmask').classList.r"
     "emove('on')};\n"
     "document.getElementById('invpackgo').onclick=function(){\n"
     '  var plan=invPackPlan();\n'
@@ -869,7 +897,7 @@ _JS_V2_P9 = (
     "    if(!d.ok){toast(d.error||T('web.err_request'));return}\n"
     "    document.getElementById('invpackmask').classList.remove('on');\n"
     "    document.getElementById('invpackpwd').value='';document.getElementById('invpackpwd2').value='';\n"
-    '    if(plan.paths.length)INVSEL.clear();\n'
+    '    if(plan.from_search){CSEL.clear();CCPACK=null;renderC()}else if(plan.paths.length)INVSEL.clear();\n'
     "    toast(T('v2.inv_pack_done',{name:d.name,n:d.n}));\n"
     "    loadInvoices();loadShareHist();\n"
     '  },function(){done()});\n'
