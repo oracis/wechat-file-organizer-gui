@@ -193,7 +193,8 @@ INDEX_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "co
 INDEX = {"running": False, "paused": False, "cancelled": False,
          "phase": "idle", "done": 0, "total": 0, "message": "",
          "added": 0, "updated": 0, "skipped": 0, "errors": 0,
-         "ocr": 0, "ocr_fail": 0, "ocr_err": "", "engine": "", "opts": {}}
+         "ocr": 0, "ocr_fail": 0, "ocr_err": "", "engine": "", "opts": {},
+         "sidecars": 0, "sidecar_fail": 0}
 INDEX_LOCK = threading.Lock()
 INDEX_FILE_LOCK = threading.Lock()
 INDEX_PAUSE_EV = threading.Event()
@@ -754,7 +755,8 @@ def source_files(roots):
                 rel = os.path.relpath(dp, root).replace("\\", "/")
                 for fn in files:
                     ext = os.path.splitext(fn)[1].lstrip(".").lower()
-                    if ext in SKIP_EXT or fn.endswith("_thumb.jpg"):
+                    if (ext in SKIP_EXT or fn.endswith("_thumb.jpg")
+                            or fn.endswith(SIDECAR_SUFFIX)):
                         continue
                     full = os.path.join(dp, fn)
                     try:
@@ -785,6 +787,8 @@ def dest_files():
         return out
     for dp, dirs, files in os.walk(root):
         for fn in files:
+            if fn.endswith(SIDECAR_SUFFIX):
+                continue
             full = os.path.join(dp, fn)
             try:
                 st = os.stat(full)
@@ -1380,6 +1384,181 @@ def extract_content(path):
     return "", ""
 
 
+# ---------- P1-4: OCR / 全文侧车与离线文档库索引页 ----------
+SIDECAR_SUFFIX = ".ocr.txt"
+SIDECAR_TEXT_LIMIT = 200000
+SIDECAR_INDEX_LIMIT = 20000
+_SIDECAR_HEADER = ("# WFO OCR SIDECAR v1\n"
+                   "# source: %s\n"
+                   "# path: %s\n"
+                   "# time: %s\n")
+
+
+def guard_sidecar_write(path, source_path=None):
+    """侧车写入守卫：pathguard 仅放行授权归档目录内的 O_EXCL 新文件。
+
+    拒绝微信源目录、已存在目标、重解析点、越出归档根以及源文件硬链别名。
+    侧车一律紧邻归档副本，默认不写，须显式开启。
+    """
+    sc = str(path or "")
+    if not sc.endswith(SIDECAR_SUFFIX) or "\x00" in sc:
+        return False, "invalid_sidecar"
+    target = sc[:-len(SIDECAR_SUFFIX)]
+    if not _in_archive(target):
+        return False, "outside_archive"
+    if os.path.lexists(sc):
+        return False, "exists"
+    try:
+        if pathguard._has_reparse_segment(os.path.abspath(sc)):
+            return False, "reparse_point"
+        ok, reason = pathguard.guard_destination(
+            sc, [dest_dir()], _source_roots_guard())
+        if not ok:
+            return False, reason
+        if source_path is not None:
+            ok, reason = _guard_input(source_path)
+            if not ok:
+                return False, reason
+            st_src = os.stat(source_path)
+            src_abs = os.path.normcase(os.path.abspath(source_path))
+            parent = os.path.dirname(os.path.abspath(sc))
+            if os.path.isdir(parent):
+                with os.scandir(parent) as it:
+                    for ent in it:
+                        if os.path.normcase(os.path.abspath(ent.path)) == src_abs:
+                            continue  # 归档副本自身，不是别名
+                        # Windows 上 DirEntry.stat() 不填充 st_ino（恒为 0），
+                        # 须用 os.stat(ent.path) 取真实文件索引；重解析点已由守卫拒绝。
+                        st = os.stat(ent.path)
+                        if (st.st_dev, st.st_ino) == (st_src.st_dev, st_src.st_ino):
+                            return False, "source_alias"
+    except (OSError, ValueError):
+        return False, "invalid_path"
+    return True, ""
+
+
+def write_sidecar(path, text, source, source_path=None):
+    """按守卫写入 .ocr.txt 侧车；返回 (ok, reason)，绝不覆盖既有文件。"""
+    ok, reason = guard_sidecar_write(path, source_path)
+    if not ok:
+        return False, reason
+    body = (text or "")[:SIDECAR_TEXT_LIMIT]
+    if not isinstance(body, str) or not body.strip():
+        return False, "empty"
+    header = _SIDECAR_HEADER % (source or "text",
+                                path[:-len(SIDECAR_SUFFIX)],
+                                datetime.now().isoformat(timespec="seconds"))
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(header + body + "\n")
+        return True, ""
+    except OSError as e:
+        return False, str(e)[:120]
+
+
+def read_sidecar(path):
+    """只读侧车正文（剥离元信息头）；必须位于授权归档根内且非符号链接。"""
+    sc = str(path or "")
+    if not sc.endswith(SIDECAR_SUFFIX) or os.path.islink(sc):
+        return "", ""
+    if not _in_archive(sc[:-len(SIDECAR_SUFFIX)]):
+        return "", ""
+    try:
+        with open(sc, "r", encoding="utf-8") as f:
+            raw = f.read(SIDECAR_TEXT_LIMIT + 4096)
+    except OSError:
+        return "", ""
+    source = ""
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines) and lines[i].startswith("# "):
+        if lines[i].startswith("# source: "):
+            source = lines[i][10:].strip()
+        i += 1
+    return "\n".join(lines[i:]).strip(), source
+
+
+def library_index_html():
+    """生成单文件离线文档库索引页：内嵌样式/脚本，全文检索，逐条复核当前授权。"""
+    import html as _html
+    esc = lambda s: _html.escape(str(s), quote=True)
+    idx = load_index()
+    rows = []
+    sidecar_count = 0
+    for ap, rec in idx.items():
+        if (not isinstance(ap, str) or ap.endswith(SIDECAR_SUFFIX)
+                or not os.path.isfile(ap) or not _guard_input(ap)[0]):
+            continue
+        text, source = read_sidecar(ap + SIDECAR_SUFFIX)
+        if text:
+            sidecar_count += 1
+        else:
+            text = (rec.get("text") or "")[:SIDECAR_INDEX_LIMIT]
+            source = rec.get("source") or ""
+        snippet = re.sub(r"\s+", " ", text[:200]).strip()
+        rows.append((ap, rec.get("name") or os.path.basename(ap),
+                     rec.get("cat", "others"), rec.get("size", 0),
+                     source, snippet, text[:SIDECAR_INDEX_LIMIT]))
+    rows.sort(key=lambda x: -x[3])
+    css = (
+        "body{margin:0;background:#f7f5f0;color:#1c1b18;font:14px/1.6 "
+        "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}"
+        ".wrap{max-width:1080px;margin:0 auto;padding:40px 28px 64px}"
+        "h1{font-size:28px;margin:0 0 6px}.sub{color:#6e6c66;font-size:12px;margin-bottom:22px}"
+        ".bar{display:flex;gap:12px;align-items:center;border-bottom:1px solid #1c1b18;padding-bottom:8px}"
+        ".bar input{flex:1;border:0;background:transparent;font-size:15px;outline:none;color:inherit}"
+        ".bar span{font:12px monospace;color:#c0392b}"
+        "table{width:100%;border-collapse:collapse;margin-top:18px}"
+        "th{font:11px monospace;text-align:left;color:#6e6c66;border-bottom:1px solid #1c1b18;padding:8px 10px 8px 0}"
+        "td{padding:10px 10px 10px 0;border-bottom:1px solid #e4e0d8;vertical-align:top}"
+        "td.p{font:11px monospace;word-break:break-all;color:#4a4842}"
+        "td.t{max-width:420px;color:#55524c;font-size:12px;overflow-wrap:anywhere}"
+        ".hide{display:none}.src{font:10px monospace;color:#1a5fd6;border:1px solid #c8d8f0;padding:1px 4px}"
+        "mark{background:#f3d777;color:inherit}"
+        "@media(prefers-color-scheme:dark){body{background:#14181d;color:#e8e5de}"
+        "td{border-bottom-color:#333a43}td.p,td.t,.sub,th{color:#9c9a93}mark{background:#6b5a20}}"
+    )
+    js = (
+        "(function(){var q=document.getElementById('q'),s=document.getElementById('st'),"
+        "trs=Array.prototype.slice.call(document.querySelectorAll('tbody tr')),"
+        "cells=trs.map(function(tr){return Array.prototype.slice.call(tr.querySelectorAll('td'))"
+        ".map(function(td){return td.innerHTML})});"
+        "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')}"
+        "function mark(td,t){var w=document.createTreeWalker(td,NodeFilter.SHOW_TEXT,null,false),n=[];"
+        "while(w.nextNode())n.push(w.currentNode);n.forEach(function(x){var v=x.nodeValue,l=v.toLowerCase(),p=0,f=null,a;"
+        "while((a=l.indexOf(t,p))!==-1){if(!f)f=document.createDocumentFragment();"
+        "if(a>p)f.appendChild(document.createTextNode(v.slice(p,a)));var m=document.createElement('mark');"
+        "m.textContent=v.slice(a,a+t.length);f.appendChild(m);p=a+t.length}"
+        "if(f){if(p<v.length)f.appendChild(document.createTextNode(v.slice(p)));x.parentNode.replaceChild(f,x)}})}"
+        "function run(){var terms=(q.value||'').trim().toLowerCase().split(/\\s+/).filter(Boolean),hits=0;"
+        "trs.forEach(function(tr,i){var tds=tr.querySelectorAll('td');"
+        "for(var k=0;k<tds.length;k++)tds[k].innerHTML=cells[i][k];"
+        "var ok=!terms.length||terms.every(function(t){return tr.textContent.toLowerCase().indexOf(t)!==-1});"
+        "tr.style.display=ok?'':'none';if(terms.length&&ok){hits++;"
+        "for(var j=0;j<tds.length;j++)terms.forEach(function(t){mark(tds[j],t)})}});"
+        "s.textContent=terms.length?(hits?'命中 '+hits+' 条':'没有匹配的文件'):''}"
+        "q.addEventListener('input',run)})();"
+    )
+    body = ['<table><thead><tr><th>路径</th><th>类别</th><th>大小</th>',
+            '<th>全文 / 识别文本</th></tr></thead><tbody>']
+    for ap, name, cat, size, source, snippet, full in rows:
+        badge = ('<span class="src">%s</span>' % esc(source)) if source else ""
+        cell = ('<div>%s<span class="hide">%s</span></div>'
+                % (esc(snippet), esc(full))) if full else "—"
+        body.append('<tr><td class="p">%s %s</td><td>%s</td><td>%s</td><td class="t">%s</td></tr>'
+                    % (esc(ap), badge, esc(i18n.cat_name(cat)), esc(human(size)), cell))
+    body.append('</tbody></table>')
+    return ('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>离线文档库索引</title><style>%s</style></head><body><div class="wrap">'
+            '<h1>离线文档库索引</h1><div class="sub">共 %d 条，其中 %d 条含 OCR 侧车；'
+            '完全本地单文件，无外部资源，逐条复核当前授权。</div>'
+            '<div class="bar"><input id="q" type="search" placeholder="搜索文件名、路径与全文（空格分隔多关键词）">'
+            '<span id="st"></span></div>%s<script>%s</script></div></body></html>'
+            % (css, len(rows), sidecar_count, "".join(body), js))
+
+
 def load_index():
     try:
         if os.path.exists(INDEX_PATH):
@@ -1418,9 +1597,11 @@ def _index_wait():
 
 def index_worker(opts):
     """后台索引：只读取文件内容（可选只读源目录），全程可暂停/取消。"""
+    want_sidecar = bool(opts.get("sidecar"))
     _index_set(running=True, paused=False, cancelled=False, phase="collect",
                done=0, total=0, message="", added=0, updated=0, skipped=0,
-               errors=0, ocr=0, ocr_fail=0, ocr_err="", engine="", opts=opts)
+               errors=0, ocr=0, ocr_fail=0, ocr_err="", engine="", opts=opts,
+               sidecars=0, sidecar_fail=0)
     INDEX_PAUSE_EV.set()
     try:
         files = list(dest_files())
@@ -1450,6 +1631,14 @@ def index_worker(opts):
             try:
                 st = os.stat(ap)
                 if old and old.get("mtime") == st.st_mtime and old.get("size") == st.st_size:
+                    # 显式开启侧车时，为缓存命中且尚无侧车的归档副本补写（源目录永不写）
+                    if want_sidecar and _in_archive(ap) and old.get("text") \
+                            and not os.path.lexists(ap + SIDECAR_SUFFIX):
+                        ok, _reason = write_sidecar(ap + SIDECAR_SUFFIX,
+                                                    old.get("text", ""),
+                                                    old.get("source", ""))
+                        with INDEX_LOCK:
+                            INDEX["sidecars" if ok else "sidecar_fail"] += 1
                     with INDEX_LOCK:
                         INDEX["skipped"] += 1
                     continue
@@ -1466,6 +1655,10 @@ def index_worker(opts):
                                "text": text[:200000], "source": source, "ts": time.time()}
                     with INDEX_LOCK:
                         INDEX["updated" if old else "added"] += 1
+                    if want_sidecar and _in_archive(ap):
+                        ok, _reason = write_sidecar(ap + SIDECAR_SUFFIX, text, source)
+                        with INDEX_LOCK:
+                            INDEX["sidecars" if ok else "sidecar_fail"] += 1
                 elif old:
                     idx.pop(ap, None)
             except Exception:
@@ -4458,6 +4651,8 @@ V2_STRINGS = {
     # v6: P2 内容检索 / OCR
     "v2.content_scope": {"zh": "索引范围", "en": "Index scope"},
     "v2.content_inc_src": {"zh": "包含微信源目录（只读）", "en": "Include WeChat source folders (read-only)"},
+    "v2.sidecar_opt": {"zh": "为归档副本生成 OCR 侧车（默认关闭）", "en": "Write OCR sidecars for archived copies (off by default)"},
+    "v2.library_export": {"zh": "导出离线索引页", "en": "Export offline index page"},
     "v2.index_build": {"zh": "建立 / 更新索引", "en": "Build / update index"},
     "v2.index_hint": {"zh": "已索引 {indexed} 个文件 · OCR 引擎：{engine}（图片无结果时可安装 Tesseract OCR）", "en": "{indexed} files indexed · OCR engine: {engine} (install Tesseract OCR if image search finds nothing)"},
     "v2.ocr_fail_hint": {"zh": "{n} 张图片未识别出文字", "en": "No text recognized in {n} image(s)"},
@@ -4915,6 +5110,17 @@ class Handler(_BaseHandler):
             return self.send_json(scan_status())
         if path == "/api/index/status":
             return self.send_json(index_status())
+        if path == "/api/index/library.html":
+            data = library_index_html().encode("utf-8")
+            self.send_response(200)
+            self._hdr("Content-Type", "text/html; charset=utf-8")
+            self._hdr("Content-Disposition",
+                             "attachment; filename*=UTF-8''wfo-library-index.html")
+            self._hdr("Content-Length", str(len(data)))
+            self._hdr("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/content/search":
             qs = parse_qs(urlparse(self.path).query)
             q = qs.get("q", [""])[0]
@@ -5163,7 +5369,8 @@ class Handler(_BaseHandler):
             SCAN_PAUSE_EV.set()
             return self.send_json({"ok": True})
         if path == "/api/index/start":
-            started = start_index({"include_sources": bool(data.get("include_sources"))})
+            started = start_index({"include_sources": bool(data.get("include_sources")),
+                                   "sidecar": bool(data.get("sidecar"))})
             return self.send_json({"started": started, "already": not started})
         if path == "/api/index/pause":
             with INDEX_LOCK:

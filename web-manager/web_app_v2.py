@@ -572,11 +572,13 @@ _JS_V2_P6 = (
     '}\n'
     '};\n'
     "document.getElementById('idxstart').onclick=function(){\n"
-    "  post('/api/index/start',{include_sources:document.getElementById('idxsrc').checked},function(d){\n"
+    "  post('/api/index/start',{include_sources:document.getElementById('idxsrc').checked,"
+    "sidecar:document.getElementById('idxsidecar').checked},function(d){\n"
     "    toast(d.started?T('v2.index_started'):T('v2.index_running'));\n"
     '    pollIndex();\n'
     '  });\n'
     '};\n'
+    "document.getElementById('idxexport').onclick=function(){downloadAPI('/api/index/library.html','wfo-library-index.html')};\n"
     "document.getElementById('idxpause').onclick=function(){\n"
     '  var paused=!(IDX&&IDX.paused);\n'
     "  post('/api/index/pause',{paused:paused},function(){pollIndex()});\n"

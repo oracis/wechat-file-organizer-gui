@@ -9,7 +9,13 @@
 
 ## [未发布]
 
-本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
+本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
+
+### P1-4 离线文档库索引页与 OCR 侧车（默认关闭）
+- `organize.py`：`--html` 从纯统计报告扩展为「统计 + 归档文档库离线索引」单文件（新增 07 节，可点击打开/复制路径、展示识别来源与全文/识别文本，顶部搜索框升级为空格分隔多关键词 AND 检索与高亮，内嵌 CSS/JS 无外链）。新增显式开关 `--ocr-sidecar`：仅 `--apply` 时对复核通过的归档副本写 `<副本>.ocr.txt` 侧车（含 `# WFO OCR SIDECAR v1` 元信息头与 source/path/sha256/time），默认关闭且 dry-run 不写；JSON 输出补 `ocr_sidecar` 与 `library_entries` 统计。
+- `wechat_manager.py`（双端共享）：新增 `guard_sidecar_write()` / `write_sidecar()` / `read_sidecar()` / `library_index_html()`；`index_worker()` 仅在显式 `opts["sidecar"]` 时写侧车（缓存命中缺侧车时补写），且 `_in_archive()` 限定绝不写进微信源目录；`dest_files()` / `source_files()` 与离线索引页跳过 `.ocr.txt` 侧车自身；新增 `GET /api/index/library.html`（HTML 附件、`nosniff`、逐条复核当前授权）与 `/api/index/start` 的 `sidecar` 参数；UI 增加「为归档副本生成 OCR 侧车（默认关闭）」复选框与「导出离线索引页」按钮（双语词条入 `V2_STRINGS`）。
+- 守卫与安全边界：侧车写入经 `pathguard` 逐段排链接、严格位于授权归档根内、`O_EXCL` 独占创建不覆盖、拒绝源文件硬链别名（修正 Windows 下 `DirEntry.stat()` 的 `st_ino=0` 需改 `os.stat(ent.path)` 才能识别硬链）；沿用进程内 WinRT / libtesseract，zero-subprocess、不引入外部模型、不联网。
+- 新增 `web-manager/tests/test_40_offline_library.py` 8 例（默认关闭、显式开关与 HTML 全文索引、越界/重解析点/覆盖/硬链别名守卫、HTML 转义、Web 索引侧车与离线索引页导出 API）；同步更新 `test_28_tp4_lp1_ae1.py` 的 `JS_V2_SHA256` 与 `test_36_21215_closing.py` 的 `_hdr` 调用数（24→28）；全量测试 **605 例通过，0 失败 / 0 错误 / 0 跳过**。
 
 ### P1-3 可携带归档与 SHA-256 完整性校验
 - `wechat_manager.py`：备份 `manifest.json` 升级为 `format: wfo-portable-archive` / `version: 2` / `algorithm: sha256`（兼容 v1 旧清单校验）；新增 `portable_verify()` 逐条只读校验（存在性、size、SHA-256、未登记文件、清单相对路径逃逸与符号链接），`portable_export()` 把已登记备份任务导出为自包含归档目录并自检，`portable_import()` 由用户显式选择目录做只读校验、可选登记到 `portable_imports.json`，`portable_import_list()` 与 `portable_restore()` 复用 `_restore_from_manifest()` 的写入守卫。

@@ -110,6 +110,13 @@ flowchart TB
 - **只读校验**：`portable_verify(path)` 对显式目录逐条执行 realpath containment（`guard_manifest_rel`）+ 非符号链接 + size + SHA-256 流式比对，并扫描目录报告未登记文件与非法条目；分类为 `ok / missing / mismatch / extra / invalid` 与 `summary`，绝不写入被校验目录。
 - **导入与恢复**：`portable_import(path, register)` 默认只读校验；`register=True` 须校验全绿、格式为 v2 且通过 `_policy_dest_ok()`，仅把精确目录写入 `portable_imports.json`（绝不加入 `_registered_backup_roots()` / `_app_roots()` / `source_roots`）。`portable_restore()` 与 `backup_restore()` 共用 `_restore_from_manifest()`：读取仅清单内 `guard_manifest_rel()` 路径，写入仍受 `_authorized_source_roots() + [dest_dir()]` 守卫且同名另存 `(1)`，不覆盖。
 
+### 3.5 离线文档库索引页与 OCR 侧车（P1-4）
+
+- **侧车默认关闭**：CLI 仅显式 `--ocr-sidecar` 且 `--apply` 时对复核通过的归档副本写 `<副本>.ocr.txt`；Web 端 `index_worker(opts)` 仅 `opts["sidecar"]` 为真时写侧车（缓存命中但侧车缺失时补写）。dry-run 与默认索引绝不写侧车。
+- **侧车守卫**：`organize.guard_sidecar_path()` 与 `wechat_manager.guard_sidecar_write()` 均基于 `pathguard` 逐段排链接、限定严格位于授权归档根内、拒绝已存在目标（`O_EXCL` 独占创建，不覆盖）、拒绝源文件硬链别名。Windows 下 `DirEntry.stat()` 不填充 `st_ino`（恒为 0），必须用 `os.stat(ent.path)` 取真实文件索引；Web 端另以 `_in_archive()` 保证绝不写进微信源目录。侧车正文带 `# WFO OCR SIDECAR v1` 元信息头（source / path / sha256 / time），读取时同样复核授权根与非符号链接。
+- **离线索引页**：CLI `--html` 在原有 01–06 统计后新增 07「归档文档库索引」，读取侧车正文（每条上限 20000 字符）并以可见摘要 + 隐藏全文 span 承载，搜索脚本升级为空格分隔多关键词 AND 匹配与高亮；Web 端 `library_index_html()` 由 `GET /api/index/library.html` 导出单文件 HTML 附件（`nosniff`），每条先经 `_guard_input()` 复核当前授权，跳过 `.ocr.txt` 侧车自身。两端均为内嵌 CSS/JS、无外链、无脚本依赖、全文 HTML 转义。
+- **OCR 复用**：`organize._sidecar_extractor()` 延迟导入 `wechat_manager.extract_content`，沿用进程内 WinRT / libtesseract 与文本/OOXML/PDF 抽取，zero-subprocess、不引入外部模型、不联网。
+
 ---
 
 ## 4. 统一授权模型（核心安全设计）
@@ -210,7 +217,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 40 个 `test_*.py`（`test_00` ~ `test_39`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 41 个 `test_*.py`（`test_00` ~ `test_40`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -221,11 +228,12 @@ flowchart TB
 | 可选增量游标 | `test_37_incremental_cursor.py` | 游标原子读写与校验、dry-run 不写、未变更跳过/内容变更重扫/仅 mtime 变化、损坏 fail-safe、授权根外投毒过滤 |
 | 报销交付包 | `test_38_reimbursement_delivery.py` | 事项分组优先级、附单关联与金额不重复计数、A4 打印页离线与注入转义、xlsx OOXML 结构与公式注入转义、打包开关与 AES 加密、状态/打包 API |
 | 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
+| 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API |
 
-**当前基线（2026-12-30 实测）**：`Ran 597 tests in 150.723s — OK`，通过 597 / 失败 0 / 错误 0 / 跳过 0。命令：
+**当前基线（2026-12-30 实测）**：`Ran 605 tests in 153.883s — OK`，通过 605 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
-cd web-manager && build/venv/Scripts/python.exe tests/run_all.py
+cd web-manager && python tests/run_all.py
 ```
 
 ---
