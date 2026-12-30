@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-30 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.20.0** / 随包 Web 管理器 **v2.12.15** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车；HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4 未发布增强（607 例全量测试）** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车；HEAD 以仓库为准） |
 | 仓库 | `oracis/wechat-file-organizer-gui`（GitHub）；技能包 `C:/Users/DELL/.workbuddy/skills/wechat-file-organizer` |
 | 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、607 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
 | 配套文档 | [系统设计](SYSTEM_DESIGN.md)；历史 2.12.1 ClawHub 判据对照见 `D:/wedoc/wechat-file-organizer-2.12.1-clawhub-review.md` |
@@ -56,7 +56,7 @@
 
 ## 3. 功能需求（按现状）
 
-### 3.1 桌面 GUI（v1.20.0）
+### 3.1 桌面 GUI（v1.21.0）
 
 | 编号 | 需求 | 说明 | 版本 |
 |---|---|---|---|
@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.20.0"`，仅随包 Web 管理器同步至 2.12.15，GUI 功能本身无变化；`dist/WeChatFileOrganizer.exe` 22,770,171 B 已重新打包，核验内嵌 `wechat_manager.py` 与 v2.12.15 逐字节一致。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.21.0"`，随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4 与侧车扫描补强），GUI 功能本身无变化；`dist/WeChatFileOrganizer.exe` 22,450,527 B 已重新打包，核验 CArchive 内嵌 `web-manager/` 全部 64 个源文件与仓库逐字节一致、主脚本字节码含 `1.21.0`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。

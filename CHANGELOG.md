@@ -11,6 +11,11 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 桌面 GUI v1.21.0：随包 Web 管理器同步并重新打包 exe
+- `main.py`：`APP_VERSION` 由 `1.20.0` 升至 `1.21.0`，顶部版本说明补 v1.21.0 条目；理由是把 P1-1～P1-4 与侧车扫描补强随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
+- 重新打包 `dist/WeChatFileOrganizer.exe`（22,450,527 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`。
+- 验证结论：`python -m py_compile main.py` 通过；随包 Web 管理器全量 `607` 例通过、0 失败 / 0 错误 / 0 跳过；10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）；未做实机双击启动，避免写入真实用户配置与令牌目录。
+
 ### P1-4 离线文档库索引页与 OCR 侧车（默认关闭）
 - `organize.py`：`--html` 从纯统计报告扩展为「统计 + 归档文档库离线索引」单文件（新增 07 节，可点击打开/复制路径、展示识别来源与全文/识别文本，顶部搜索框升级为空格分隔多关键词 AND 检索与高亮，内嵌 CSS/JS 无外链）。新增显式开关 `--ocr-sidecar`：仅 `--apply` 时对复核通过的归档副本写 `<副本>.ocr.txt` 侧车（含 `# WFO OCR SIDECAR v1` 元信息头与 source/path/sha256/time），默认关闭且 dry-run 不写；JSON 输出补 `ocr_sidecar` 与 `library_entries` 统计。
 - `wechat_manager.py`（双端共享）：新增 `guard_sidecar_write()` / `write_sidecar()` / `read_sidecar()` / `library_index_html()`；`index_worker()` 仅在显式 `opts["sidecar"]` 时写侧车（缓存命中缺侧车时补写），且 `_in_archive()` 限定绝不写进微信源目录；`dest_files()` / `source_files()` 与离线索引页跳过 `.ocr.txt` 侧车自身；新增 `GET /api/index/library.html`（HTML 附件、`nosniff`、逐条复核当前授权）与 `/api/index/start` 的 `sidecar` 参数；UI 增加「为归档副本生成 OCR 侧车（默认关闭）」复选框与「导出离线索引页」按钮（双语词条入 `V2_STRINGS`）。
