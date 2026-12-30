@@ -228,9 +228,9 @@ flowchart TB
 | 可选增量游标 | `test_37_incremental_cursor.py` | 游标原子读写与校验、dry-run 不写、未变更跳过/内容变更重扫/仅 mtime 变化、损坏 fail-safe、授权根外投毒过滤 |
 | 报销交付包 | `test_38_reimbursement_delivery.py` | 事项分组优先级、附单关联与金额不重复计数、A4 打印页离线与注入转义、xlsx OOXML 结构与公式注入转义、打包开关与 AES 加密、状态/打包 API |
 | 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
-| 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API |
+| 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API、CLI 三条扫描入口与 Web 文件枚举跳过源目录内误放的 `.ocr.txt` |
 
-**当前基线（2026-12-30 实测）**：`Ran 605 tests in 153.883s — OK`，通过 605 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-30 实测）**：`Ran 607 tests in 158.699s — OK`，通过 607 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

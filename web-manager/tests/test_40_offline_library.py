@@ -197,6 +197,36 @@ class TestCliOfflineLibrary(unittest.TestCase):
         self.assertIn("&lt;img src=x onerror=1&gt;", doc)
         self.assertIn("a&amp;b&#x27;c.txt", doc)
 
+    def test_scan_skips_sidecar_in_wechat_source_dir(self):
+        """即使外部误把 .ocr.txt 放进微信源目录，CLI 三条扫描入口都不得误认。"""
+        planted = os.path.join(self.src, "note.txt.ocr.txt")
+        with open(planted, "w", encoding="utf-8") as f:
+            f.write("# WFO OCR SIDECAR v1\n# source: text\n误放的侧车\n")
+
+        # 常规扫描与 --recursive 扫描
+        for kwargs in ({}, {"recursive": True}):
+            found = [p for p, _ in self.org.collect_files([self.root], **kwargs)]
+            names = [os.path.basename(p) for p in found]
+            self.assertIn("note.txt", names)
+            self.assertIn("photo.png", names)
+            self.assertNotIn("note.txt.ocr.txt", names)
+
+        # macOS 分支
+        mac_acct = os.path.join(self.tmp, "mac_acct")
+        mac_file = os.path.join(mac_acct, "Message", "MessageTemp", "File")
+        os.makedirs(mac_file)
+        with open(os.path.join(mac_file, "a.txt"), "w", encoding="utf-8") as f:
+            f.write("normal")
+        with open(os.path.join(mac_file, "a.txt.ocr.txt"), "w", encoding="utf-8") as f:
+            f.write("# WFO OCR SIDECAR v1\n误放\n")
+        mac_names = [os.path.basename(p)
+                     for p in self.org.collect_mac_files(mac_acct)]
+        self.assertEqual(mac_names, ["a.txt"])
+
+        # 端到端 dry-run 报告也不应出现侧车条目
+        out, _ = self._run()
+        self.assertEqual(out["total_files"], 2)
+
 
 class TestWebOfflineLibrary(unittest.TestCase):
     def test_sidecar_guard_and_roundtrip(self):
@@ -312,6 +342,18 @@ class TestWebOfflineLibrary(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertTrue(status["opts"].get("sidecar"))
             self.assertEqual(status["sidecars"], 1)
+
+    def test_source_and_dest_files_skip_sidecar(self):
+        with Sandbox() as s:
+            src = s.mkfile("a.txt", "源内容")
+            s.mkfile("a.txt.ocr.txt", "# WFO OCR SIDECAR v1\n误放\n")
+            copy = s.mkfile("归档/b.txt", "归档内容", base=s.dest)
+            s.mkfile("归档/b.txt.ocr.txt", "# WFO OCR SIDECAR v1\n侧车\n",
+                     base=s.dest)
+            self.assertEqual([os.path.normpath(x["path"])
+                              for x in m.source_files([s.src])], [src])
+            self.assertEqual([os.path.normpath(x["path"])
+                              for x in m.dest_files()], [os.path.normpath(copy)])
 
 
 if __name__ == "__main__":

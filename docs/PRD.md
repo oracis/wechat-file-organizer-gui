@@ -7,7 +7,7 @@
 | 状态 | 现行（与实现一致） |
 | 代码基线 | 桌面 GUI **v1.20.0** / 随包 Web 管理器 **v2.12.15** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车；HEAD 以仓库为准） |
 | 仓库 | `oracis/wechat-file-organizer-gui`（GitHub）；技能包 `C:/Users/DELL/.workbuddy/skills/wechat-file-organizer` |
-| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、605 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
+| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、607 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
 | 配套文档 | [系统设计](SYSTEM_DESIGN.md)；历史 2.12.1 ClawHub 判据对照见 `D:/wedoc/wechat-file-organizer-2.12.1-clawhub-review.md` |
 
 > **回填口径**：本文不是从零规划的新需求，而是以**已实现、已测试、已发布**的代码为唯一事实源，把产品定位、功能边界、验收标准与取舍写明；与 2026-12-27 讨论过的《PRD v1.2 草案》的差异见 §7。配套系统设计见 `docs/SYSTEM_DESIGN.md`。
@@ -121,7 +121,7 @@
 
 | 维度 | 基线 |
 |---|---|
-| 自动化测试 | `web-manager/tests/run_all.py` **605 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-30 实测，约 227s）；41 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档与离线文档库索引页 |
+| 自动化测试 | `web-manager/tests/run_all.py` **607 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-30 实测，约 159s）；41 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档与离线文档库索引页 |
 | 沙箱隔离 | `test_00_isolation.py` 快照比对条目/大小/mtime，验证状态写入绝不污染真实 `~/.wechat_file_organizer/` |
 | 打包 | PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy`；CI `.github/workflows/build-and-sign.yml` 打 tag 自动构建 Windows/macOS 并上传 Release |
 | 平台 | Windows 10/11（主平台）、macOS 12+ Apple Silicon（arm64）；Linux 仅 CLI 部分能力 |
@@ -140,7 +140,7 @@
 | 默认一级目录 `项目/客户/合同与商务/财务/学习资料/待处理` | **不采纳** | 与现有 6 类目录（文档/图片/压缩包/视频/音频/其他）及 7 种整理方案不兼容；用户可以自定义输出目录 |
 | §2.2「高置信自动归档覆盖率 ≥70%」与 §15.3「来源未知封顶 0.70 不得高置信」 | **不采纳** | 不读加密库、来源未知时不做自动高置信归档；归属线索只作可解释提示 |
 | 业务键判重只提示不阻断、强制复制禁用硬链接、中置信自动归档默认禁用 | **已满足** | 查重只提示；全程 `copy2` / `_exclusive_copy` 复制不建硬链接；无自动归档 |
-| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 605 例测试 |
+| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 607 例测试 |
 | Web 文档库、加密报销包、保险箱、加密分享、备份恢复、空间分析（草案未写） | **现有卖点，保留** | 草案缺失，属本项目已验证的核心能力 |
 | 可选的定时 / 增量自动扫描（「谨慎做」档） | **已实现（P1-1）** | `organize.py --incremental [--cursor FILE]` 记录 `(路径, mtime_ns, size, sha256)`，只处理新增/变更；默认关闭、不常驻监听、定时由系统计划任务显式调用，仍保持授权根与只读预览前置 |
 | 可携带归档与 SHA-256 完整性校验（对标 Weport 归档库） | **已实现（P1-3）** | 仅覆盖文件资产，不读聊天数据库；导出带清单的独立目录、跨机逐条校验并提示缺失/损坏；导入只读、不扩大授权根 |
