@@ -211,10 +211,10 @@ build.bat
 ```bat
 python -m venv build\venv
 build\venv\Scripts\python.exe -m pip install pyinstaller pillow pyzipper
-build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy main.py
+build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py
 ```
 
-> `--exclude-module numpy` 用于去掉 Pillow 间接带入的 numpy（本工具不用，可省约 12MB）。
+> `--exclude-module numpy` 用于去掉 Pillow 间接带入的 numpy（本工具不用，可省约 12MB）；`--hidden-import http.server` / `webbrowser` 是动态导入所需，缺了会导致 `--web-server` 启动报 `ModuleNotFoundError`（详见 `build.bat`）。
 
 产物在 `dist\WeChatFileOrganizer.exe`。
 
@@ -224,10 +224,10 @@ build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer -
 
 ```bash
 python3 -m pip install pyinstaller pillow pyzipper
-pyinstaller --windowed --name WeChatFileOrganizer --add-data "web-manager:web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy main.py
+pyinstaller --windowed --name WeChatFileOrganizer --add-data "web-manager:web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py
 # 产物 dist/WeChatFileOrganizer.app；如需安装包：
 pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
-  --version 1.16.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
+  --version 1.21.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
 ```
 
 ---
