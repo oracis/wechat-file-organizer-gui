@@ -8,8 +8,7 @@
 > （§3.1 `open_in_system`、§3.2 回收站三分派、§4 目录探测 darwin 分支 +
 > `_mac_wechat_roots` + BFS 账号发现、§5 `collect_mac_files`、§7 加密类守卫）。
 > Windows 上 mock 平台的 27 项分支单测 + Windows 真实环境回归全部通过，
-> exe 已重建（v1.16.0）。**未做**：§8 mac 实机验收（8 项）、§9 GitHub
-> Actions macos job 与 Apple 证书打包。UI 文案「回收站/废纸篓」本地化为可选
+> exe 已重建（v1.16.0）。**未做**：§8 mac 实机验收（8 项）。UI 文案「回收站/废纸篓」本地化为可选
 > （§6 备注项），暂未逐条替换。
 
 ---
