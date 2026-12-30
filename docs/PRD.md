@@ -123,9 +123,9 @@
 |---|---|
 | 自动化测试 | `web-manager/tests/run_all.py` **607 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-30 实测，约 159s）；41 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档与离线文档库索引页 |
 | 沙箱隔离 | `test_00_isolation.py` 快照比对条目/大小/mtime，验证状态写入绝不污染真实 `~/.wechat_file_organizer/` |
-| 打包 | PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --exclude-module numpy`；CI `.github/workflows/build-and-sign.yml` 打 tag 自动构建 Windows/macOS 并上传 Release |
+| 打包 | `build.bat` 调 PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager,pyzipper,http.server,webbrowser --exclude-module numpy`，本地产出 `dist/WeChatFileOrganizer.exe` |
 | 平台 | Windows 10/11（主平台）、macOS 12+ Apple Silicon（arm64）；Linux 仅 CLI 部分能力 |
-| 已知未闭环 | ① SignPath 免费签名未配置（Windows SmartScreen 提示需手动「仍要运行」）；② macOS 未做 Apple 签名与公证（Gatekeeper 需右键打开/`xattr -cr`）；③ `docs/macos-port-plan.md` §8 的 8 项 mac 实机验收未闭环；④ CI macOS job 曾因 runner 排队被取消 |
+| 已知未闭环 | ① Windows 未做 Authenticode 签名（SmartScreen 提示需手动「仍要运行」）；② macOS 未做 Apple 签名与公证（Gatekeeper 需右键打开/`xattr -cr`）；③ `docs/macos-port-plan.md` §8 的 8 项 mac 实机验收未闭环 |
 
 ---
 
@@ -150,7 +150,7 @@
 
 ## 8. 后续路线（非承诺排期）
 
-1. **发布闭环**：按 `docs/windows-code-signing.md` 申请 SignPath 免费证书并填入 CI secrets，消除 SmartScreen；macOS 实机完成 `docs/macos-port-plan.md` §8 的 8 项验收，评估 Apple 签名/公证。
+1. **发布闭环**：macOS 实机完成 `docs/macos-port-plan.md` §8 的 8 项验收，评估 Apple 签名/公证；Windows 侧评估代码签名以消除 SmartScreen 提示。
 2. **P1 竞品对标增强**：P1-1 可选增量游标、P1-2 报销交付包升级（事项分组 / 附单关联 / A4 合并打印 HTML → PDF / 标准库多 Sheet xlsx）、P1-3 可携带归档与 SHA-256 完整性校验、P1-4 离线文档库索引页与 OCR 侧车均已完成。均不引入后台常驻监听、外部模型或云端上传。
 3. **文档库增强**：账单/合同到期提醒、项目自定义视图、源-副本腾空间向导（均以授权根守卫为前提）。
 4. **不为静态扫描误报做规避式改写**：回环 HTTP 服务必需关键字导致的 LP1 结构性误报保留说明，不混淆 `http.server` / socket 必需代码。

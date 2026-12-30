@@ -51,7 +51,7 @@
 - **方式二（被系统拦截时）**：右键 `WeChatFileOrganizer.exe` → **属性** → 底部勾选 **解除锁定(Unblock)** → 确定，再双击运行。
 - **方式三（彻底信任）**：若你担心，可改用本仓库源码自行打包（见下方「自己重新打包」），从自己电脑生成的 exe 不会触发该提示。
 
-> 说明：Microsoft 从 2024 年起，即便购买 EV 代码签名证书也不再能「一键消除」SmartScreen 提示，需靠下载量积累信誉。**好消息**：本项目已把 [SignPath Foundation](https://signpath.org/) 的**免费开源代码签名**接入 CI（见 `docs/windows-code-signing.md`）。只要按文档申请到免费证书、在仓库填入 4 个密钥/变量，之后每次发版（打 tag 推上去）产出的 exe 都会**自动带上 Authenticode 签名**，SmartScreen 弹窗随之消失。在配置完成前，下面的方式一/二/三仍可正常打开未签名版本。
+> 说明：Microsoft 从 2024 年起，即便购买 EV 代码签名证书也不再能「一键消除」SmartScreen 提示，需靠下载量积累信誉。当前发布包为未签名版本，上面的方式一/二/三均可正常打开。
 
 ### macOS 首次运行提示
 
@@ -230,19 +230,6 @@ pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
   --version 1.16.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
 ```
 
-### 自动构建与发布（推荐）
-
-本项目已配置 GitHub Actions（`.github/workflows/build-and-sign.yml`）：**Windows job** 在 GitHub 托管的 Windows 上用 PyInstaller 构建单文件 exe，可选地经 SignPath 签名后自动建 Release 并上传；**macOS job** 在 GitHub 托管的 macOS（Apple Silicon）上构建 `.app`，并用 `pkgbuild`/`ditto` 产出**未签名的 .pkg 安装包与 .zip**，自动上传到同一个 Release。
-
-发布新版本只需打 tag 推上去：
-
-```bash
-git tag v1.17.0
-git push origin v1.17.0
-```
-
-也可在 Actions 标签手动 `Run workflow` 并填写版本号。若仓库里还没配置 SignPath 的四个密钥/变量，工作流会自动跳过签名、照常发布**未签名**的 exe，不会中断发布流程（详见 `docs/windows-code-signing.md`）。
-
 ---
 
 ## 更新历史
@@ -256,9 +243,8 @@ git push origin v1.17.0
 - **v2.9.0**（桌面 v1.19.0）— **桌面桥接**：桌面顶部横幅与文档管理页侧栏新增「打开完整管理器」按钮，点一下即在浏览器打开随包的完整 Web 管理器，小白也能用到全文检索、加密保险箱、备份、空间分析等全部功能。单 exe 双入口实现（`--web-server` 在 GUI 依赖导入前分流 + 独立子进程 + `--add-data` 打包 web-manager），服务已在跑时不重复启动。
 - **v2.6.0**（Web 管理器）— **加密保险箱**：第 8 个页签，用密码把敏感文件加密存到本地。密码不落盘、密钥仅内存驻留、锁定即清除（同时清理「打开」时解密到临时目录的明文）；清单整体加密。创建时需二次输入确认并提示密码忘记无法恢复。纯标准库 PBKDF2 + ChaCha20 + HMAC（Encrypt-then-MAC，零依赖），经 RFC 8439 官方向量验证。支持跨平台打开，只处理归档副本，不碰微信源文件。
 - **v1.17.0** — **多语言（简体中文 / English）**：界面、日志、弹窗、输出目录名（如 `Documents/`、`Pictures/`）与整理清单 CSV 文件名全部走语言包。顶部蓝色横幅新增语言下拉，**切换后立即重建界面（无需重启）**；首次启动按系统语言自动选择，之后记住用户选择（写入 `~/.wechat_file_organizer_config.json`）。**内部标识 ASCII 化**——类别（documents/images/archives/videos/audio/others/encrypted）、整理方式（type/month/year/type-month/type-year/year-month/type-year-month）、时间范围、大小筛选统一用内部 key，配置文件中的旧中文值自动迁移；同步更新字体（中文 YaHei / 英文 Segoe UI）与三种回收站名称（回收站/Trash）。
-- **v1.16.0** — **新增 macOS 支持**：自动探测新版 Mac 微信沙盒目录（`~/Library/Containers/com.tencent.xinWeChat/...`），按 `MessageTemp/<会话>/File|Image|Video|Audio` 结构收集接收文件，多版本/多账号合并扫描同样生效；发版新增**未签名的 .pkg 安装包与 .zip**（Apple Silicon arm64，CI 自动构建）。**安全加固**：非 Windows 平台删除原文件不再静默降级为永久删除——macOS 走 Finder 移入废纸篓（可恢复），Linux 明确跳过；Windows 侧删除失败只报错、绝不误删。
+- **v1.16.0** — **新增 macOS 支持**：自动探测新版 Mac 微信沙盒目录（`~/Library/Containers/com.tencent.xinWeChat/...`），按 `MessageTemp/<会话>/File|Image|Video|Audio` 结构收集接收文件，多版本/多账号合并扫描同样生效；发版新增**未签名的 .pkg 安装包与 .zip**（Apple Silicon arm64）。**安全加固**：非 Windows 平台删除原文件不再静默降级为永久删除——macOS 走 Finder 移入废纸篓（可恢复），Linux 明确跳过；Windows 侧删除失败只报错、绝不误删。
 - **v1.15.0** — 新增「**多微信账号合并扫描**」：自动探测电脑上所有微信文件根目录（新版 `xwechat_files` 与旧版 `WeChat Files` 可并存），一次性合并扫描并在顶部显示账号数量、文件清单多出「微信账号」列（单账号时自动隐藏），整理清单.csv 也记录来源账号。新增「**图片内嵌缩略图预览**」：单击图片即在文件清单下方显示缩略图（含原始尺寸/大小/修改时间，支持 jpg/png/gif/bmp/webp，带缓存），双击弹出适配屏幕的大图窗口，可一键用系统程序打开或打开所在文件夹。
-- **CI 自动构建+签名** — 新增 GitHub Actions 工作流 `build-and-sign.yml`：打 tag 即自动用 PyInstaller 构建，并在配置 SignPath 后自动 Authenticode 签名发布；未配置时自动发布未签名版本，发布流程不中断。详见 `docs/windows-code-signing.md`。
 - **v1.14.0** — 界面重做为「三步向导式」单屏布局：① 选微信文件夹 ② 勾选要整理的类型 ③ 预览并一键「开始整理」。进阶功能（7 种整理方式 / 去重 / 扫描范围 / 时间 / 大小筛选 / 文件清单 / 日志）默认收进可折叠区，小白打开即用；大号主按钮、顶部蓝色品牌横幅、未探测到目录时红字引导，整体更直白不绕。功能全部保留。
 - **v1.13.0** — 自动探测不到微信目录时给出红色引导提示；一键归类后在输出目录自动生成「整理清单.csv」，记录每个文件的原始路径与整理后路径。
 - **v1.12.0** — 记住用户上次使用的整理方式、筛选条件、类别勾选和输出目录，下次打开即用；新增「打开输出文件夹」按钮。

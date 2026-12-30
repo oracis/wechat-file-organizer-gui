@@ -217,13 +217,9 @@ class TestCmdlineRoute(unittest.TestCase):
         # Web 管理器由 runpy 运行时加载，必须显式分析其依赖（否则打包后缺 webbrowser 等标准库）
         self.assertIn('--paths "web-manager"', bat)
         self.assertIn("--hidden-import wechat_manager", bat)
-        wf = os.path.join(ROOT, ".github", "workflows", "build-and-sign.yml")
-        with open(wf, "r", encoding="utf-8") as f:
-            yml = f.read()
-        self.assertIn('--add-data "web-manager;web-manager"', yml)   # Windows
-        self.assertIn('--add-data "web-manager:web-manager"', yml)   # macOS
-        self.assertEqual(yml.count("\n          --hidden-import wechat_manager"), 2)
-        self.assertEqual(yml.count('--paths "web-manager"\n'), 2)
+        # wechat_manager.py 用 importlib 动态解析 http.server，web_bridge.py 用 __import__ 打开浏览器
+        self.assertIn("--hidden-import http.server", bat)
+        self.assertIn("--hidden-import webbrowser", bat)
 
 
 if __name__ == "__main__":

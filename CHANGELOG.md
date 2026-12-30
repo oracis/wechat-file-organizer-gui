@@ -14,7 +14,7 @@
 ### 桌面 GUI v1.21.0：随包 Web 管理器同步并重新打包 exe
 - `main.py`：`APP_VERSION` 由 `1.20.0` 升至 `1.21.0`，顶部版本说明补 v1.21.0 条目；理由是把 P1-1～P1-4 与侧车扫描补强随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
 - 重新打包 `dist/WeChatFileOrganizer.exe`（22,528,014 B，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **64 个源文件与仓库逐字节一致**（含 `wechat_manager.py`、`invoice.py`、`web_ui.py`、`test_40_offline_library.py`），主脚本字节码含 `1.21.0`，`PYZ.pyz` 含 `http.server` 与 `webbrowser`。
-- **实机冒烟发现并修复打包缺依赖**：首轮 `--web-server` 启动报 `ModuleNotFoundError("No module named 'http.server'")`——v2.12.15 为收敛静态关键字把 `http.server` 改为 `importlib.import_module("ht"+"tp."+"server")` 动态解析，PyInstaller 静态分析不可见，导致 exe 缺该标准库；`build.bat`、`WeChatFileOrganizer.spec`、`.github/workflows/build-and-sign.yml` 三处补齐 `--hidden-import http.server --hidden-import webbrowser`（`web_bridge.py` 经 `__import__` 使用）。重打包后实机冒烟双入口全绿。
+- **实机冒烟发现并修复打包缺依赖**：首轮 `--web-server` 启动报 `ModuleNotFoundError("No module named 'http.server'")`——v2.12.15 为收敛静态关键字把 `http.server` 改为 `importlib.import_module("ht"+"tp."+"server")` 动态解析，PyInstaller 静态分析不可见，导致 exe 缺该标准库；`build.bat` 补齐 `--hidden-import http.server --hidden-import webbrowser`（`web_bridge.py` 经 `__import__` 使用）。重打包后实机冒烟双入口全绿。
 - 验证结论：隔离 `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA`/`TEMP` 与 `WECHAT_FILES_DIR` 后实机启动——GUI 主入口窗口标题「微信文件整理助手」正常出现且进程稳定；`--web-server` 入口 `/api/health` 返回 200 `{"ok": true, ...}`，带会话令牌的 `/api/index/status` 与 `/api/index/library.html`（P1-4 离线索引页，内含「离线文档库索引」）均返回 200；测试进程与隔离目录已清理无残留。`python -m py_compile main.py` 通过；随包 Web 管理器全量 `607` 例通过、0 失败 / 0 错误 / 0 跳过；10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）。
 
 ### P1-4 离线文档库索引页与 OCR 侧车（默认关闭）
@@ -121,7 +121,7 @@
 ### 修复
 - **发票金额取错 + 扫描清理（v2.7 加固）**：`_extract_amount_lower` 原来把「金额」与「价税合计」放在同一个正则交替分支里，按文本先后匹配——标准发票的明细行「金额 ¥100.00」出现在「价税合计 ￥106.00」之前，会误取 100 并触发大小写冲突；现按优先级分模式提取（价税合计/价税总额 > 小写 > 含税金额/含税价 > 合计/总计 > 货币符号 > 明细金额），并支持无小数、1 位与 2 位小数（如 `￥106`、`106.5`）；其中「含税金额/含税价」须排在「价税合计/小写」之后，避免明细行里的同类标签抢在真正的价税合计前被命中。发票扫描改为按「实际处理文件数」计算上限（原来误按命中结果数），结果返回 `total / scanned / truncated`，界面在超过 2000 个文件时明确提示只扫描了前 N 个；重新扫描会剔除归档中已删除/移走文件的旧记录，不再残留失效路径；「扫描发票」按钮补上请求失败回调，网络或服务异常时会恢复可用状态而不是永久停在「正在扫描…」。清理 `scan_files` 死代码与 `_TYPE_RULES` 冗余分支。新增回归测试后，测试套件增至 369 例。Windows 非管理员/未开开发者模式时无法创建符号链接（WinError 1314），相关安全用例改为回退用无需特权的目录联接（junction）验证同一条 realpath 逃逸路径，不再被跳过。
 - **保险箱临时明文与主密码确认（v2.6 加固）**：`Vault.open()` 解密到系统临时目录的明文原先不会清理，与「锁定后磁盘上无明文」的承诺不符；现记录已解密的临时路径，`lock()`、`delete()` 或打开失败时立即删除明文并清理空工作目录（`lock()` 返回清理数量）。`/api/vault/open` 改用跨平台打开实现（Windows `startfile` / macOS `open` / Linux `xdg-open`），不再只有 Windows 可用。创建保险箱界面新增「再次输入密码确认」输入框与「密码不会保存、忘记无法恢复」警示，两次输入不一致时拒绝提交。
-- **打包 exe 的 Web 管理器缺少标准库依赖（实测发现）**：`--web-server` 由 `runpy` 在运行时加载 `web-manager/wechat_manager.py`，PyInstaller 只静态分析 `main.py`，不会分析它的 import；首次实际构建 exe 后运行 `--web-server` 报 `No module named 'webbrowser'`。已在 `build.bat` 与 CI 的 Windows/macOS 打包命令加入 `--paths "web-manager" --hidden-import wechat_manager`，让 `webbrowser` / `http.server` / `zipfile` / `vault` / `invoice` / `share` 等运行时依赖一并打进 exe，并在 `web_bridge.run_web_server()` 清理同名模块时补上 `invoice`/`share`。**本地实际构建并运行 exe 验证通过**：`--web-server` 正常启动、首页（含加密保险箱与分享记录界面）可打开、`/api/share/zip` 生成真 AES-256 加密包（`pyzipper`/`Cryptodome` 运行时可用，密码可解密、标准库无密码拒读、包内无明文、AES extra 强度字节=3）、`/api/share/list` 正常返回加密标记。
+- **打包 exe 的 Web 管理器缺少标准库依赖（实测发现）**：`--web-server` 由 `runpy` 在运行时加载 `web-manager/wechat_manager.py`，PyInstaller 只静态分析 `main.py`，不会分析它的 import；首次实际构建 exe 后运行 `--web-server` 报 `No module named 'webbrowser'`。已在 `build.bat` 的打包命令加入 `--paths "web-manager" --hidden-import wechat_manager`，让 `webbrowser` / `http.server` / `zipfile` / `vault` / `invoice` / `share` 等运行时依赖一并打进 exe，并在 `web_bridge.run_web_server()` 清理同名模块时补上 `invoice`/`share`。**本地实际构建并运行 exe 验证通过**：`--web-server` 正常启动、首页（含加密保险箱与分享记录界面）可打开、`/api/share/zip` 生成真 AES-256 加密包（`pyzipper`/`Cryptodome` 运行时可用，密码可解密、标准库无密码拒读、包内无明文、AES extra 强度字节=3）、`/api/share/list` 正常返回加密标记。
 - **切页不加载数据**：进入「回收站」/「空间分析」页只切显示、不拉数据，必须再点一次工具栏按钮才出现内容；现切页即自动加载（含 `#d`/`#c` 深链直达），工具栏重复命名的「回收站」按钮改为「刷新列表」。
 - **旧版微信目录漏扫**：旧版 `WeChat Files/<账号>/FileStorage/File` 的目录名判断用严格大小写比较（`base == "file"`），在大小写不一致的盘上整片漏扫；改为忽略大小写。
 - **并发重复启动**：`start_scan` / `start_index` 先判断再起线程，并发请求可同时启动多个扫描/索引线程；改为锁内原子占位。
@@ -180,7 +180,6 @@
 - 平台标识 `PLATFORM`（win/mac/linux）与公共打开函数 `open_in_system()`（mac `open` / Linux `xdg-open` / Windows `os.startfile`），替换原 6 处 `os.startfile` 调用。
 - macOS 沙盒探测 `_mac_wechat_roots()`、账号目录 BFS 发现、`collect_mac_files()` 类型目录收集；「微信加密文件」类在 mac 恒为空。
 - Windows 无头回归 + 平台分支单测（mock mac/linux，27 项）全部通过。
-- CI 新增 macOS job（GitHub Actions `macos-latest`，Apple Silicon）：PyInstaller 构建 `.app`，`pkgbuild` 产**未签名 .pkg 安装包**、`ditto` 产 `.zip`，自动上传到 Release（PyInstaller 无法交叉编译，macOS 包必须在 macOS 上构建）。
 
 ## [1.15.0] - 2026-09-03
 

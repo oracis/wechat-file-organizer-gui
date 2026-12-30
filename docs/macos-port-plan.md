@@ -22,7 +22,7 @@
 | Linux | **不建议**（无官方微信客户端，无数据源） |
 | 改动量 | 约 200~300 行新代码 + 40 行替换，无第三方新依赖（回收站用系统 `osascript`） |
 | 最大风险 | 回收站删除的**静默永久删除降级**（见 §3.2），必须最先修 |
-| 发布形态 | PyInstaller 打 `.app`；GitHub Actions 加 macOS job |
+| 发布形态 | PyInstaller 打 `.app`（本地打包） |
 
 ---
 
@@ -71,7 +71,7 @@
 | 9 | L374 `default_output_dir()` | `~/Desktop/微信文件整理` | macOS 路径 OK（`~/Desktop` 存在） | 无需改，但文件夹名建议本地化保持中文不变 |
 | 10 | L53 CONFIG_PATH | `~/.wechat_file_organizer_config.json` | 跨平台兼容 | 无需改 |
 | 11 | 缩略图 PIL/ImageTk L99-104 | `PIL` 可选依赖 | mac 装 Pillow 即可，Tk 由 python.org 安装包自带 | 无需改（README 注明 mac 安装方式） |
-| 12 | build/CI | `build.bat` Windows；workflow `windows-latest` | mac 无打包 | 新增 mac 打包脚本 + Actions job（§9） |
+| 12 | build | `build.bat` Windows | mac 无打包 | 新增 mac 打包脚本（§9） |
 
 > 备注：行号为 v1.15.0 快照，若后续版本有漂移，以函数名为准。
 
@@ -277,7 +277,7 @@ if PLATFORM == "mac":
 
 ---
 
-## 9. 打包与 CI
+## 9. 打包
 
 ### 9.1 本地打包（mac 上执行）
 
@@ -289,16 +289,6 @@ pyinstaller --onefile --windowed --name WeChatFileOrganizer \
 # 产物在 dist/WeChatFileOrganizer.app
 ```
 
-### 9.2 GitHub Actions 新增 macOS job
-
-在 `.github/workflows/build-and-sign.yml` 里加 `macos-latest` job（与 windows job 平行）：
-- 构建命令同上（pyinstaller 在 macos runner 上直接产出 .app）
-- `--onefile` 在 mac 上产物是 app 目录，上传 asset 前用 `ditto -c -k --keepParent` 打成 zip（或改用 `--onedir` + zip）
-- Release asset 追加 `WeChatFileOrganizer-mac.zip`
-- mac 代码签名/公证需要 Apple Developer 证书（$99/年）+ notarization，属用户侧一次性配置；
-  未配置时**跳过签名直接发未公证 zip**（与 Windows SignPath 的「优雅降级」模式一致），
-  首次打开需右键-打开绕过 Gatekeeper，README 注明。
-
 ---
 
 ## 10. 落地顺序建议
@@ -309,6 +299,6 @@ pyinstaller --onefile --windowed --name WeChatFileOrganizer \
 4. §5 `collect_mac_files` + `collect_sources` 分支
 5. §6 UI 文案微调、§7 加密类守卫
 6. Windows 回归（无头 smoke 21 项）+ mac 实机验收（§8）
-7. §9 CI 加 mac job，发布 v1.16.0
+7. §9 本地打包，发布 v1.16.0
 
 预计 1-2 个完整工作会话可完成代码；mac 实机验证 + Apple 开发者证书申请是外部依赖，需用户侧配合。

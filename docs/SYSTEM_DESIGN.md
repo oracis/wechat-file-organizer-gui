@@ -207,10 +207,9 @@ flowchart TB
 
 ---
 
-## 8. 打包、CI 与分发
+## 8. 打包与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,528,014 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat`、`WeChatFileOrganizer.spec` 与 `.github/workflows/build-and-sign.yml` 三处口径一致。
-- **CI**：`.github/workflows/build-and-sign.yml` 打 tag 触发 Windows exe 构建、可选 SignPath Authenticode 签名、创建并上传 Release；macOS job 构建 `.app` 与未签名 `.pkg`/`.zip`（Apple Silicon arm64）。SignPath 未配置时跳过签名不中断发布。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,528,014 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。
 - **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 13 个 Python 模块 + 图标 / 配置示例）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
 ---
@@ -243,7 +242,7 @@ cd web-manager && python tests/run_all.py
 | 项 | 说明 |
 |---|---|
 | ClawHub 结构性 LP1 判据 | 本地回环 HTTP 服务必需的 `http.server` / socket / `http://127.0.0.1` 关键字触发平台能力声明误报（LLM 复核 disagreed 0.97）；用户 2026-12-29 决策不再做规避式改写，以 SkillHub 与 GitHub 主仓为准 |
-| Windows 签名 | SignPath 免费证书未配置，SmartScreen 提示需用户手动「仍要运行 / 解除锁定」；配置流程见 `docs/windows-code-signing.md` |
-| macOS 签名与实机验收 | 未做 Apple 签名与公证；`docs/macos-port-plan.md` §8 八项实机验收未闭环；CI macOS job 曾因 runner 排队被取消 |
+| Windows 签名 | 未做 Authenticode 签名，SmartScreen 提示需用户手动「仍要运行 / 解除锁定」 |
+| macOS 签名与实机验收 | 未做 Apple 签名与公证；`docs/macos-port-plan.md` §8 八项实机验收未闭环 |
 | Linux 支持 | 仅 CLI 部分能力；删除原文件不做静默永久删除降级 |
 | 非监听架构 | 无后台常驻监听、无定时自动扫描；每次整理由用户或调用方显式触发 |
