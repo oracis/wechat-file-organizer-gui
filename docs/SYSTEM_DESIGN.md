@@ -103,6 +103,13 @@ flowchart TB
 - `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv`、`报销事项汇总打印页.html`、`报销对账表.xlsx` 以内存条目打入 ZIP（可选 AES-256，缺 `pyzipper` 拒绝明文降级）。
 - 交付包纯计算层在 `invoice.py`：`reimburse_groups()` 按「打包统一 `event` > 单据显式 `group` > 月份·往来方」分组，附单按「显式 `attach_to` > 同事项非发票单据随附」关联，附单金额不重复计入事项合计；`to_print_html()` 生成单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本，浏览器打印即 PDF）；`to_xlsx()` 用 `zipfile` + OOXML 写 4 Sheet 对账表（文本一律 `inlineStr` + 公式注入转义、金额列数值、首行冻结），零第三方依赖、不落临时文件。
 
+### 3.4 可携带归档与完整性校验（P1-3）
+
+- **清单格式**：`backup_create()` 写出的 `manifest.json` 带 `format: wfo-portable-archive` / `version: 2` / `algorithm: sha256` / `root: "."`，每条文件记录 `(rel, name, orig, size, sha256, sender)`；`portable_verify()` 兼容无 `format` 的 v1 旧清单。
+- **导出**：`portable_export(bid, dest)` 只接受 `_backup_meta()` 登记的精确任务目录，目标经 `_guard_output_dir()` 守卫并独占创建 `wfo-archive-<tid>`；逐条 `guard_manifest_rel()` + `_exclusive_copy()` 复制并重算 SHA-256，写新清单后自动 `portable_verify()` 自检。导出目录与原备份完全隔离，不登记为应用授权根。
+- **只读校验**：`portable_verify(path)` 对显式目录逐条执行 realpath containment（`guard_manifest_rel`）+ 非符号链接 + size + SHA-256 流式比对，并扫描目录报告未登记文件与非法条目；分类为 `ok / missing / mismatch / extra / invalid` 与 `summary`，绝不写入被校验目录。
+- **导入与恢复**：`portable_import(path, register)` 默认只读校验；`register=True` 须校验全绿、格式为 v2 且通过 `_policy_dest_ok()`，仅把精确目录写入 `portable_imports.json`（绝不加入 `_registered_backup_roots()` / `_app_roots()` / `source_roots`）。`portable_restore()` 与 `backup_restore()` 共用 `_restore_from_manifest()`：读取仅清单内 `guard_manifest_rel()` 路径，写入仍受 `_authorized_source_roots() + [dest_dir()]` 守卫且同名另存 `(1)`，不覆盖。
+
 ---
 
 ## 4. 统一授权模型（核心安全设计）
@@ -173,6 +180,7 @@ flowchart TB
 | `web.token` | 文本 0600 | 本次会话访问令牌，供桌面桥接拼引导 URL | 启动时写、退出时清 |
 | `rules.json` / `senders.json` / `tags.json` / `aliases.json` / `invoices.json` | JSON | 规则、手动发送人标注、标签、别名组、发票台账 | 各自 `*_LOCK` + `*_FILE_LOCK`，原子写 |
 | `backup_dirs.json` / `backup_tasks.json` / `share_files.json` / `share_history.json` | JSON | 备份索引、精确任务登记、精确分享 ZIP 登记、分享历史 | `BACKUP_INDEX_LOCK` / `SHARE_HISTORY_LOCK` |
+| `portable_imports.json` | JSON | P1-3 用户显式导入并校验通过的精确归档目录（只读校验，不纳入全局授权根） | `PORTABLE_IMPORTS_LOCK`，`tmp` + `os.replace` 原子写 |
 | `archive_log.jsonl` / `events.jsonl` | JSONL | 归档/撤销来源链、可见埋点事件 | `ARCHIVE_LOG_LOCK` / `EVENTS_LOCK` |
 | `content_index.json` | JSON | 全文检索索引 | `INDEX_FILE_LOCK` |
 | `~/.wechat_file_organizer_cursor.json` | JSON（精确单文件） | CLI 可选增量游标 `(路径, mtime_ns, size, sha256)`，仅 `--apply` 后写、损坏回退全量 | `tmp` + `os.replace` 原子写，不扩大目录授权根 |
@@ -202,7 +210,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 39 个 `test_*.py`（`test_00` ~ `test_38`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 40 个 `test_*.py`（`test_00` ~ `test_39`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -212,8 +220,9 @@ flowchart TB
 | 安全与授权收口 | `test_19_pathguard.py` ~ `test_36_21215_closing.py` | 路径守卫、授权根、进程内 OCR、系统打开、SHA 模型、静态关键字/AST 断言、每轮扫描判据回归 |
 | 可选增量游标 | `test_37_incremental_cursor.py` | 游标原子读写与校验、dry-run 不写、未变更跳过/内容变更重扫/仅 mtime 变化、损坏 fail-safe、授权根外投毒过滤 |
 | 报销交付包 | `test_38_reimbursement_delivery.py` | 事项分组优先级、附单关联与金额不重复计数、A4 打印页离线与注入转义、xlsx OOXML 结构与公式注入转义、打包开关与 AES 加密、状态/打包 API |
+| 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
 
-**当前基线（2026-12-30 实测）**：`Ran 584 tests in 146.403s — OK`，通过 584 / 失败 0 / 错误 0 / 跳过 0。命令：
+**当前基线（2026-12-30 实测）**：`Ran 597 tests in 150.723s — OK`，通过 597 / 失败 0 / 错误 0 / 跳过 0。命令：
 
 ```bash
 cd web-manager && build/venv/Scripts/python.exe tests/run_all.py

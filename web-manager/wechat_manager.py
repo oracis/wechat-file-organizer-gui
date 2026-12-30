@@ -61,6 +61,13 @@ REPORT_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "re
 BACKUP_DIR = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backups")
 BACKUP_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_dirs.json")
 BACKUP_TASKS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "backup_tasks.json")
+# P1-3 可携带归档：只登记用户显式导入并校验通过的精确目录，绝不纳入全局授权根
+PORTABLE_IMPORTS_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer",
+                                      "portable_imports.json")
+PORTABLE_IMPORTS_LOCK = threading.Lock()
+PORTABLE_FORMAT = "wfo-portable-archive"
+PORTABLE_VERSION = 2
+PORTABLE_MAX_FILES = 10000
 # 只登记本应用实际生成的精确 ZIP 文件路径，绝不授权其所在目录
 SHARE_FILES_INDEX = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "share_files.json")
 BACKUP_INDEX_LOCK = threading.Lock()
@@ -3056,7 +3063,9 @@ def backup_create(paths, dest="", template="", keep_rel=False):
                           "sha256": sha256(target)})
         except Exception as e:
             failed.append({"path": p, "error": str(e)})
-    manifest = {"id": tid, "time": datetime.now().isoformat(timespec="seconds"),
+    manifest = {"format": PORTABLE_FORMAT, "version": PORTABLE_VERSION,
+                "algorithm": "sha256", "root": ".",
+                "id": tid, "time": datetime.now().isoformat(timespec="seconds"),
                 "dest": dest, "template": template or "", "keep_rel": bool(keep_rel),
                 "count": len(saved), "bytes": sum(x["size"] for x in saved),
                 "files": saved, "failed": failed}
@@ -3326,16 +3335,14 @@ def _backup_meta(bid):
         return None, None
 
 
-def backup_restore(bid):
-    """恢复到原路径：文件已存在则不覆盖，另存为 (1)。复制而非移动，备份保留。
+def _restore_from_manifest(meta, task_dir, event="backup_restore", event_id=""):
+    """按清单恢复到原路径（供本机备份与已导入可携带归档共用）。
 
     清单 rel 必须经 realpath containment 校验不得逃逸任务目录；orig 必须落在
     精确微信接收子目录或归档目录之内，且写入前后均做目标级 realpath 守卫，
-    防止篡改清单向微信内部目录或任意系统路径写文件。
+    防止篡改清单向微信内部目录或任意系统路径写文件。文件已存在则不覆盖，
+    另存为 (1)；复制而非移动，归档保留。
     """
-    meta, task_dir = _backup_meta(bid)
-    if not meta:
-        return {"ok": False, "error": "backup not found"}
     restore_roots = []
     for r in _authorized_source_roots() + [dest_dir()]:
         c = pathguard.canonical(r)
@@ -3380,9 +3387,17 @@ def backup_restore(bid):
                              "name": os.path.basename(target), "size": x.get("size", 0)})
         except Exception as e:
             failed.append({"path": orig, "error": str(e)})
-    write_report("backup_restore", restored, failed, {"id": bid})
-    track_event("backup_restore", n=len(restored), failed=len(failed))
+    write_report(event, restored, failed, {"id": event_id})
+    track_event(event, n=len(restored), failed=len(failed))
     return {"ok": not failed and bool(restored), "n": len(restored), "failed": failed}
+
+
+def backup_restore(bid):
+    """恢复本机备份任务到原路径（复用 _restore_from_manifest 守卫）。"""
+    meta, task_dir = _backup_meta(bid)
+    if not meta:
+        return {"ok": False, "error": "backup not found"}
+    return _restore_from_manifest(meta, task_dir, "backup_restore", bid)
 
 
 def backup_delete(bid):
@@ -3409,6 +3424,316 @@ def backup_file_detail(bid):
                       "size": x.get("size", 0), "sender": x.get("sender", ""),
                       "exists": os.path.isfile(p)})
     return {"id": meta.get("id"), "time": meta.get("time"), "files": files}
+
+
+# ---------------- P1-3: 可携带归档与 SHA-256 完整性校验 ----------------
+def _portable_root(path):
+    """规范化用户显式给出的归档目录，拒绝符号链接与非本地目录。"""
+    if not isinstance(path, str) or not path.strip():
+        return ""
+    c = pathguard.canonical(path)
+    if not c or os.path.islink(path) or not os.path.isdir(c):
+        return ""
+    if pathguard.is_network_path(c):
+        return ""
+    return c
+
+
+def _portable_manifest(root):
+    """只读加载归档清单；返回 (dict, error)，读取前严格校验 realpath 与格式。"""
+    meta = os.path.join(root, "manifest.json")
+    if (os.path.islink(meta)
+            or not pathguard.guard_inside(meta, root)[0]
+            or not os.path.isfile(meta)):
+        return None, "manifest missing or unsafe"
+    try:
+        with open(meta, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None, "manifest unreadable"
+    if not isinstance(d, dict):
+        return None, "manifest invalid"
+    fmt = d.get("format")
+    if fmt is not None and fmt != PORTABLE_FORMAT:
+        return None, "not portable archive"
+    files = d.get("files")
+    if not isinstance(files, list) or len(files) > PORTABLE_MAX_FILES:
+        return None, "manifest files invalid"
+    d.setdefault("version", 1 if fmt is None else PORTABLE_VERSION)
+    return d, ""
+
+
+def portable_verify(path):
+    """只读逐条 SHA-256 完整性校验，报告缺失/损坏/未登记/非法清单条目。
+
+    绝不写入被校验目录、绝不修改授权根；清单 rel 全部经 pathguard.guard_manifest_rel
+    校验不得逃逸目录，符号链接文件一律判为非法。兼容 v1（无 format）旧备份清单。
+    """
+    root = _portable_root(path)
+    if not root:
+        return {"ok": False, "error": "archive directory not found or unsafe"}
+    meta, err = _portable_manifest(root)
+    if err:
+        return {"ok": False, "error": err}
+    entries = meta.get("files", [])
+    problems = {"missing": [], "mismatch": [], "extra": [], "invalid": []}
+    declared = set()
+    verified = 0
+    verified_bytes = 0
+    for i, x in enumerate(entries):
+        if not isinstance(x, dict):
+            problems["invalid"].append({"index": i, "error": "bad_entry"})
+            continue
+        rel = x.get("rel", "")
+        ok_rel, src = pathguard.guard_manifest_rel(rel, root)
+        if not ok_rel or not src:
+            problems["invalid"].append({"index": i, "rel": str(rel), "error": "unsafe_rel"})
+            continue
+        declared.add(rel.replace("\\", "/"))
+        item = {"rel": rel, "name": x.get("name", ""), "orig": x.get("orig", "")}
+        if os.path.islink(src) or not os.path.isfile(src):
+            problems["missing"].append(item)
+            continue
+        expected_hash = str(x.get("sha256") or "").lower()
+        expected_size = x.get("size")
+        try:
+            actual_size = os.path.getsize(src)
+        except OSError:
+            problems["missing"].append(item)
+            continue
+        if (not isinstance(expected_size, int) or expected_size < 0
+                or actual_size != expected_size):
+            problems["mismatch"].append(dict(item, reason="size",
+                                             expected=expected_size, actual=actual_size))
+            continue
+        if len(expected_hash) != 64 or any(c not in "0123456789abcdef" for c in expected_hash):
+            problems["invalid"].append(dict(item, error="bad_sha256"))
+            continue
+        try:
+            actual_hash = sha256(src)
+        except OSError:
+            problems["missing"].append(item)
+            continue
+        if actual_hash != expected_hash:
+            problems["mismatch"].append(dict(item, reason="sha256",
+                                             expected=expected_hash, actual=actual_hash))
+            continue
+        verified += 1
+        verified_bytes += actual_size
+    # 扫描目录内未登记文件；跟随符号链接一律拒绝，避免借目录逃逸读取
+    try:
+        for cur, dirs, names in os.walk(root, followlinks=False):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(cur, d))]
+            for nm in names:
+                full = os.path.join(cur, nm)
+                if os.path.islink(full):
+                    problems["invalid"].append({"rel": os.path.relpath(full, root).replace("\\", "/"),
+                                                "error": "symlink"})
+                    continue
+                rel = os.path.relpath(full, root).replace("\\", "/")
+                if rel == "manifest.json" or rel in declared:
+                    continue
+                problems["extra"].append({"rel": rel})
+                if len(problems["extra"]) + len(problems["invalid"]) >= PORTABLE_MAX_FILES:
+                    break
+    except OSError:
+        problems["invalid"].append({"error": "scan_failed"})
+    ok = (verified == len(entries) and verified > 0
+          and not any(problems[k] for k in ("missing", "mismatch", "extra", "invalid")))
+    return {
+        "ok": ok, "root": root, "format": meta.get("format") or "",
+        "version": meta.get("version", 1), "algorithm": "sha256",
+        "id": meta.get("id", ""), "time": meta.get("time", ""),
+        "count": len(entries), "bytes": verified_bytes, "verified": verified,
+        "missing": problems["missing"][:200], "mismatch": problems["mismatch"][:200],
+        "extra": problems["extra"][:200], "invalid": problems["invalid"][:200],
+        "summary": {"missing": len(problems["missing"]),
+                    "mismatch": len(problems["mismatch"]),
+                    "extra": len(problems["extra"]),
+                    "invalid": len(problems["invalid"])},
+    }
+
+
+def _load_portable_imports():
+    """读取显式导入的精确归档目录索引（调用方需持 PORTABLE_IMPORTS_LOCK）。"""
+    try:
+        if os.path.isfile(PORTABLE_IMPORTS_INDEX):
+            with open(PORTABLE_IMPORTS_INDEX, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list):
+                return [x for x in d if isinstance(x, dict)]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_portable_imports(items):
+    try:
+        d = os.path.dirname(PORTABLE_IMPORTS_INDEX)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = PORTABLE_IMPORTS_INDEX + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, PORTABLE_IMPORTS_INDEX)
+        return True
+    except OSError:
+        return False
+
+
+def _portable_import_path(bid):
+    """按归档 ID 从显式导入索引解析精确目录，不自动发现兄弟目录。"""
+    key = str(bid or "")
+    if not key or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", key):
+        return ""
+    with PORTABLE_IMPORTS_LOCK:
+        items = _load_portable_imports()
+    for x in items:
+        if str(x.get("id", "")) == key:
+            p = _portable_root(str(x.get("path", "")))
+            if p == pathguard.canonical(str(x.get("path", ""))):
+                return p
+    return ""
+
+
+def portable_export(bid, dest=""):
+    """把已登记备份任务导出为自包含可携带归档目录（含 SHA-256 清单）。
+
+    源只接受 _backup_meta() 精确登记的备份任务；目标经 _guard_output_dir()
+    守卫并独占创建，绝不复用既有目录。导出后自动逐条校验。
+    """
+    meta, task_dir = _backup_meta(bid)
+    if not meta:
+        return {"ok": False, "error": "backup not found"}
+    dest = os.path.abspath(dest) if dest else BACKUP_DIR
+    ok_dest, reason = _guard_output_dir(dest)
+    if not ok_dest:
+        return {"ok": False, "error": reason}
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    archive_dir = ""
+    for _ in range(5):
+        tid = datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
+        cand = os.path.join(dest, "wfo-archive-" + tid)
+        try:
+            os.mkdir(cand)
+            archive_dir, exp_id = cand, tid
+            break
+        except FileExistsError:
+            continue
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+    if not archive_dir:
+        return {"ok": False, "error": "cannot create archive dir"}
+    if not pathguard.guard_output_dir(archive_dir, [os.path.realpath(dest)],
+                                      _source_roots_guard())[0]:
+        return {"ok": False, "error": "outside_authorized_dest"}
+    saved, failed = [], []
+    for x in meta.get("files", [])[:PORTABLE_MAX_FILES]:
+        rel = x.get("rel", "")
+        ok_rel, src = pathguard.guard_manifest_rel(rel, task_dir)
+        if not ok_rel or not src or os.path.islink(src) or not os.path.isfile(src):
+            failed.append({"rel": str(rel), "error": "unsafe_or_missing"})
+            continue
+        try:
+            dst = os.path.join(archive_dir, *rel.replace("\\", "/").split("/"))
+            sub = os.path.dirname(dst)
+            os.makedirs(sub, exist_ok=True)
+            if (not pathguard.guard_output_dir(sub, [os.path.realpath(archive_dir)], ())[0]
+                    or not pathguard.guard_destination(dst, [os.path.realpath(archive_dir)], ())[0]):
+                failed.append({"rel": rel, "error": "outside_archive_dir"})
+                continue
+            _exclusive_copy(src, dst)
+            digest = sha256(dst)
+            saved.append({"orig": x.get("orig", ""), "name": x.get("name", ""),
+                          "rel": rel.replace("\\", "/"),
+                          "size": os.path.getsize(dst), "sender": x.get("sender", ""),
+                          "sha256": digest})
+        except OSError as e:
+            failed.append({"rel": rel, "error": str(e)})
+    out_manifest = {
+        "format": PORTABLE_FORMAT, "version": PORTABLE_VERSION, "algorithm": "sha256",
+        "root": ".", "id": exp_id, "source_id": meta.get("id", ""),
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "count": len(saved), "bytes": sum(x["size"] for x in saved),
+        "files": saved, "failed": failed,
+    }
+    with open(os.path.join(archive_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(out_manifest, f, ensure_ascii=False, indent=2)
+    verify = portable_verify(archive_dir)
+    ok = (not failed and bool(saved) and verify.get("ok"))
+    track_event("portable_export", n=len(saved), failed=len(failed), bytes=out_manifest["bytes"])
+    return {"ok": ok, "id": exp_id, "path": archive_dir, "n": len(saved),
+            "bytes": out_manifest["bytes"], "failed": failed, "verify": verify}
+
+
+def portable_import(path, register=False):
+    """用户显式选择外部归档目录：只读逐条校验，绝不纳入全局授权根。
+
+    register=True 仅在校验全绿、格式为规范可携带归档且目录通过 _policy_dest_ok()
+    时，把该精确目录写入 portable_imports.json 供后续校验与恢复；不加入
+    _registered_backup_roots() / _app_roots() / source_roots。
+    """
+    verify = portable_verify(path)
+    if verify.get("error"):
+        return {"ok": False, "error": verify["error"], "verify": verify}
+    root = verify["root"]
+    registered = False
+    if register:
+        if not verify["ok"] or verify.get("format") != PORTABLE_FORMAT:
+            return {"ok": False, "error": "archive integrity check failed",
+                    "registered": False, "verify": verify}
+        if not _policy_dest_ok(root) or any(
+                pathguard.is_same_or_within(root, r)
+                or pathguard.is_same_or_within(r, root)
+                for r in _registered_backup_roots() + _app_roots()):
+            return {"ok": False, "error": "outside_import_policy",
+                    "registered": False, "verify": verify}
+        entry = {"id": str(verify.get("id") or os.path.basename(root)),
+                 "path": root, "time": datetime.now().isoformat(timespec="seconds"),
+                 "count": verify["count"], "bytes": verify["bytes"]}
+        with PORTABLE_IMPORTS_LOCK:
+            items = [x for x in _load_portable_imports()
+                     if pathguard.canonical(str(x.get("path", ""))) != root]
+            items.append(entry)
+            _save_portable_imports(items[-200:])
+        registered = True
+    track_event("portable_import", n=verify["verified"], failed=sum(
+        verify["summary"].values()), registered=registered)
+    return {"ok": verify["ok"], "registered": registered,
+            "id": str(verify.get("id") or ""), "verify": verify}
+
+
+def portable_import_list():
+    """列出显式导入的归档目录，并逐条重新做只读完整性校验。"""
+    with PORTABLE_IMPORTS_LOCK:
+        items = _load_portable_imports()
+    out = []
+    for x in items[:50]:
+        p = str(x.get("path", ""))
+        c = _portable_root(p)
+        if not c or c != pathguard.canonical(p):
+            continue
+        v = portable_verify(c)
+        out.append({"id": x.get("id", ""), "path": c, "time": x.get("time", ""),
+                    "ok": v.get("ok"), "verified": v.get("verified", 0),
+                    "count": v.get("count", 0), "bytes": v.get("bytes", 0),
+                    "summary": v.get("summary", {}), "error": v.get("error", "")})
+    return {"ok": True, "items": out}
+
+
+def portable_restore(bid):
+    """从已导入且校验全绿的可携带归档恢复到原路径（写入仍受原路径守卫）。"""
+    root = _portable_import_path(bid)
+    if not root:
+        return {"ok": False, "error": "archive not found"}
+    verify = portable_verify(root)
+    if not verify.get("ok"):
+        return {"ok": False, "error": "archive integrity check failed", "verify": verify}
+    meta, _ = _portable_manifest(root)
+    return _restore_from_manifest(meta, root, "portable_restore", bid)
 
 
 # ---------------- P2: 自动归档规则（按人/群、类型、时间）----------------
@@ -4181,6 +4506,20 @@ V2_STRINGS = {
     "v2.backup_restored": {"zh": "已恢复 {n} 个文件", "en": "Restored {n} file(s)"},
     "v2.backup_done": {"zh": "已备份 {n} 个文件", "en": "Backed up {n} file(s)"},
     "v2.backup_deleted": {"zh": "备份已移入回收站", "en": "Backup moved to Recycle Bin"},
+    "v2.port_title": {"zh": "可携带归档与完整性校验", "en": "Portable archive & integrity check"},
+    "v2.port_hint": {"zh": "导出独立归档目录（含 SHA-256 清单），可拷贝到另一台设备逐条校验；导入仅做只读校验，不纳入全局授权目录。", "en": "Export a self-contained folder with a SHA-256 manifest to verify on another device. Import is read-only and does not widen global folder access."},
+    "v2.port_export": {"zh": "导出归档", "en": "Export archive"},
+    "v2.port_verify": {"zh": "校验", "en": "Verify"},
+    "v2.port_import": {"zh": "导入校验", "en": "Import & verify"},
+    "v2.port_import_ph": {"zh": "输入归档目录完整路径", "en": "Enter full path to archive folder"},
+    "v2.port_register": {"zh": "校验通过后登记（只读）", "en": "Register after check (read-only)"},
+    "v2.port_import_list": {"zh": "已导入归档", "en": "Imported archives"},
+    "v2.port_import_empty": {"zh": "暂无已导入归档", "en": "No imported archives yet"},
+    "v2.port_result_ok": {"zh": "校验通过：{n} 个文件 SHA-256 一致", "en": "Verified: {n} file(s) match SHA-256"},
+    "v2.port_result_bad": {"zh": "校验异常：缺失 {m}、损坏 {b}、未登记 {e}、非法 {i}", "en": "Check failed: {m} missing, {b} mismatched, {e} extra, {i} invalid"},
+    "v2.port_exported": {"zh": "已导出可携带归档：{n} 个文件", "en": "Exported portable archive: {n} file(s)"},
+    "v2.port_registered": {"zh": "已登记归档目录（只读校验）", "en": "Archive folder registered (read-only)"},
+    "v2.port_restore_confirm": {"zh": "从已导入归档恢复到原位置？同名文件会另存为「(1)」，不会覆盖现有文件。", "en": "Restore from the imported archive to original paths? Existing files will not be overwritten."},
     "v2.share_sel": {"zh": "打包分享", "en": "Share as ZIP"},
     "v2.share_quickcat": {"zh": "按分类打包", "en": "Share by category"},
     "v2.share_go": {"zh": "打包该类", "en": "Share category"},
@@ -4661,6 +5000,14 @@ class Handler(_BaseHandler):
         if path == "/api/backup/detail":
             qs = parse_qs(urlparse(self.path).query)
             return self.send_json(backup_file_detail(qs.get("id", [""])[0]) or {})
+        if path == "/api/backup/verify":
+            qs = parse_qs(urlparse(self.path).query)
+            bid = qs.get("id", [""])[0]
+            _, task_dir = _backup_meta(bid)
+            return self.send_json(portable_verify(task_dir) if task_dir
+                                  else {"ok": False, "error": "backup not found"})
+        if path == "/api/backup/imports":
+            return self.send_json(portable_import_list())
         if path == "/api/preview":
             qs = parse_qs(urlparse(self.path).query)
             p = qs.get("path", [""])[0]
@@ -4942,6 +5289,16 @@ class Handler(_BaseHandler):
                 paths, dest=str(data.get("dest", "") or ""),
                 template=str(data.get("template", "") or ""),
                 keep_rel=bool(data.get("keep_rel", False))))
+        if path == "/api/backup/export":
+            return self.send_json(portable_export(
+                str(data.get("id", "") or ""), dest=str(data.get("dest", "") or "")))
+        if path == "/api/backup/verify":
+            return self.send_json(portable_verify(str(data.get("path", "") or "")))
+        if path == "/api/backup/import":
+            return self.send_json(portable_import(
+                str(data.get("path", "") or ""), register=bool(data.get("register", False))))
+        if path == "/api/backup/import/restore":
+            return self.send_json(portable_restore(str(data.get("id", "") or "")))
         if path == "/api/share/zip":
             paths = [p for p in (data.get("paths") or []) if isinstance(p, str)][:500]
             return self.send_json(share_zip(

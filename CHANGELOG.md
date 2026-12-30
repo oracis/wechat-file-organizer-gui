@@ -11,6 +11,12 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### P1-3 可携带归档与 SHA-256 完整性校验
+- `wechat_manager.py`：备份 `manifest.json` 升级为 `format: wfo-portable-archive` / `version: 2` / `algorithm: sha256`（兼容 v1 旧清单校验）；新增 `portable_verify()` 逐条只读校验（存在性、size、SHA-256、未登记文件、清单相对路径逃逸与符号链接），`portable_export()` 把已登记备份任务导出为自包含归档目录并自检，`portable_import()` 由用户显式选择目录做只读校验、可选登记到 `portable_imports.json`，`portable_import_list()` 与 `portable_restore()` 复用 `_restore_from_manifest()` 的写入守卫。
+- 授权边界：导入目录**绝不纳入** `_registered_backup_roots()` / `_app_roots()` / `source_roots`，登记须校验全绿且通过 `_policy_dest_ok()`；恢复读取仅限清单内 `guard_manifest_rel()` 相对路径，写回原路径仍受 `_authorized_source_roots() + [dest_dir()]` 守卫且同名不覆盖；`PORTABLE_IMPORTS_INDEX` 已纳入测试沙箱重定向。
+- 界面与 API：备份页签新增「可携带归档与完整性校验」区块，备份记录增加「校验」「导出归档」按钮；新增 `GET /api/backup/verify?id=`、`POST /api/backup/verify`、`/api/backup/export`、`/api/backup/import`、`GET /api/backup/imports`、`POST /api/backup/import/restore`（双语词条入 `V2_STRINGS`）。
+- 新增 `web-manager/tests/test_39_portable_archive.py` 13 例（v2 清单与导出隔离、缺失/同长度篡改/未登记/清单逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入后恢复与损坏拒恢复、HTTP 全链路）；全量测试 **597 例通过，0 失败 / 0 错误 / 0 跳过**（150.723s）。
+
 ### P1-2 报销交付包升级（事项分组 / 附单关联 / A4 打印页 / 多 Sheet 对账表）
 - `invoice.py` 新增纯计算函数 `reimburse_groups()` / `to_print_html()` / `to_xlsx()`：报销事项分组按「打包统一事项 > 单据显式 `group` > 月份·往来方自动分组」三级优先级，附单关联按「显式 `attach_to` > 同事项非发票单据随附」保守判定，附单金额不重复计入事项合计；`to_print_html()` 产出单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本、签字栏，浏览器打印即 PDF）；`to_xlsx()` 用纯标准库 `zipfile` + OOXML 生成 4 Sheet 对账表（事项汇总 / 单据明细 / 按月汇总 / 查重提示），文本一律 `inlineStr` 并做公式注入转义，金额列写数值并冻结首行。
 - `wechat_manager.py`：`invoice_pack()` 新增 `event` / `include_print_html` / `include_xlsx` 参数（默认附带两份新交付物，原件目录 `发票/<月份>/` 与 `报销台账.csv` 保持不变）；`invoice_status()` 支持 `group` / `attach_to` 设置与清空（status 为空时仅改元数据）；`/api/invoice/status` 与 `/api/invoice/pack` 透传新字段；前端打包弹窗补「报销事项」输入框与两份交付物复选框（双语词条入 `V2_STRINGS`）。

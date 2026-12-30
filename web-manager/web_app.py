@@ -299,6 +299,7 @@ JS = (
     "  if(t.dataset.t==='c'&&typeof loadDash==='function')loadDash();\n"
     "  if(t.dataset.t==='d'&&typeof loadTrash==='function')loadTrash();\n"
     "  if(t.dataset.t==='e'&&typeof loadInvoices==='function')loadInvoices();\n"
+    "  if(t.dataset.t==='f'&&typeof loadBackup==='function')loadBackup();\n"
     "  if(t.dataset.t==='g'&&typeof loadAliases==='function')loadAliases();\n"
     "  if(t.dataset.t==='h'&&typeof loadVault==='function')loadVault();\n"
     '}});\n'
@@ -693,14 +694,39 @@ JS = (
     '    return \'<tr><td class="mut">\'+esc(x.time||\'\')+\'</td><td>\'+stat+\'</td><td class="mut num">\'+fmt(x.bytes||0)'
     '+\'</td><td class="mut">\'+esc(x.template||T(\'v2.tpl_o\'))+\'</td>\'+\n'
     '      \'<td class="mut" title="\'+esc(x.dest||\'\')+\'">\'+esc(loc)+\'</td>\'+\n'
-    '      \'<td class="act"><button data-bd="\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_detail\'))+\'</button><button data-br='
-    '"\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_restore\'))+\'</button><button data-bx="\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_del'
+    '      \'<td class="act"><button data-bd="\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_detail\'))+\'</button>\'+\n'
+    '      \'<button data-bv="\'+esc(x.id)+\'">\'+esc(T(\'v2.port_verify\'))+\'</button>\'+\n'
+    '      \'<button data-be="\'+esc(x.id)+\'">\'+esc(T(\'v2.port_export\'))+\'</button>\'+\n'
+    '      \'<button data-br="\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_restore\'))+\'</button><button data-bx="\'+esc(x.id)+\'">\'+esc(T(\'v2.backup_del'
     "ete'))+'</button></td></tr>';\n"
     "  }).join('');\n"
     "  empty.style.display=items.length?'none':'block';\n"
     "  document.getElementById('bakstat').textContent=T('v2.backup_count',{n:items.length});\n"
     '}\n'
-    "function loadBackup(){api('/api/backup/list',function(d){BAKLIST=d;renderBackup()})}\n"
+    "function loadBackup(){api('/api/backup/list',function(d){BAKLIST=d;renderBackup();if(typeof loadPortable==='function')loadPortable()})}\n"
+    'var PORTLIST=null;\n'
+    'function portableMsg(v){\n'
+    "  if(!v)return '';\n"
+    "  if(v.error)return v.error;\n"
+    "  if(v.ok)return T('v2.port_result_ok',{n:v.verified||0});\n"
+    '  var s=v.summary||{};\n'
+    "  return T('v2.port_result_bad',{m:s.missing||0,b:s.mismatch||0,e:s.extra||0,i:s.invalid||0});\n"
+    '}\n'
+    'function renderPortable(){\n'
+    "  var tb=document.getElementById('portlist'),empty=document.getElementById('portempty');\n"
+    '  if(!tb)return;\n'
+    '  var items=(PORTLIST&&PORTLIST.items)||[];\n'
+    '  tb.innerHTML=items.map(function(x){\n'
+    "    return '<tr><td class=\"mut\">'+esc(x.time||'')+'</td><td>'+esc(T('v2.backup_fcount',{n:x.count||0}))\n"
+    "      +'</td><td class=\"mut num\">'+fmt(x.bytes||0)+'</td><td>'+(x.ok?'<span class=\"lv lv-safe\">✓</span>'\n"
+    "      :'<span class=\"lv lv-risk\">✗</span>')+' '+esc(portableMsg(x))+'</td>'\n"
+    "      +'<td class=\"act\"><button data-pv=\"'+esc(x.id)+'\">'+esc(T('v2.port_verify'))+'</button>'\n"
+    "      +'<button data-pr=\"'+esc(x.id)+'\">'+esc(T('v2.backup_restore'))+'</button></td></tr>';\n"
+    "  }).join('');\n"
+    "  empty.style.display=items.length?'none':'block';\n"
+    "  document.getElementById('portstat').textContent=T('v2.port_import_list')+' · '+items.length;\n"
+    '}\n'
+    "function loadPortable(){api('/api/backup/imports',function(d){PORTLIST=d;renderPortable()})}\n"
     'function openBakModal(paths){\n'
     '  BAKPATHS=paths.slice(0,500);\n'
     "  if(!BAKPATHS.length){toast(T('web.toast_no_sel'));return}\n"
@@ -759,8 +785,25 @@ JS = (
     '  });\n'
     '};\n'
     "document.getElementById('baklist').addEventListener('click',function(e){\n"
-    "  var d=e.target.closest('[data-bd]'),r=e.target.closest('[data-br]'),x=e.target.closest('[data-bx]');\n"
+    "  var d=e.target.closest('[data-bd]'),bv=e.target.closest('[data-bv]'),\n"
+    "      be=e.target.closest('[data-be]'),r=e.target.closest('[data-br]'),x=e.target.closest('[data-bx]');\n"
     '  if(d){openBakDetail(d.dataset.bd);return}\n'
+    '  if(bv){\n'
+    "    api('/api/backup/verify?id='+encodeURIComponent(bv.dataset.bv),function(v){\n"
+    "      document.getElementById('portresult').textContent=portableMsg(v);\n"
+    '      toast(portableMsg(v));\n'
+    '    });\n'
+    '    return;\n'
+    '  }\n'
+    '  if(be){\n'
+    "    post('/api/backup/export',{id:be.dataset.be},function(v){\n"
+    "      if(!v.ok){toast(v.error||T('web.err_fail'));return}\n"
+    "      toast(T('v2.port_exported',{n:v.n}));\n"
+    "      document.getElementById('portresult').textContent=portableMsg(v.verify);\n"
+    '      loadBackup();\n'
+    '    });\n'
+    '    return;\n'
+    '  }\n'
     '  if(r){\n'
     "    if(!confirm(T('v2.backup_restore_confirm')))return;\n"
     "    post('/api/backup/restore',{id:r.dataset.br},function(d2){\n"
@@ -774,6 +817,36 @@ JS = (
     "    post('/api/backup/delete',{id:x.dataset.bx},function(d2){\n"
     "      if(!d2.ok){toast(d2.error||T('web.err_fail'));return}\n"
     "      toast(T('v2.backup_deleted'));loadBackup();\n"
+    '    });\n'
+    '  }\n'
+    '});\n'
+    "document.getElementById('portgo').onclick=function(){\n"
+    "  var p=document.getElementById('portpath').value.trim();\n"
+    "  if(!p){toast(T('v2.port_import_ph'));return}\n"
+    '  var btn=this;btn.disabled=true;\n'
+    "  post('/api/backup/import',{path:p,register:document.getElementById('portreg').checked},function(d){\n"
+    '    btn.disabled=false;\n'
+    "    document.getElementById('portresult').textContent=portableMsg(d.verify||d);\n"
+    "    if(d.error){toast(d.error);return}\n"
+    '    if(d.registered)toast(T(\'v2.port_registered\'));else toast(portableMsg(d.verify));\n'
+    '    loadPortable();\n'
+    '  });\n'
+    '};\n'
+    "document.getElementById('portload').onclick=loadPortable;\n"
+    "document.getElementById('portlist').addEventListener('click',function(e){\n"
+    "  var pv=e.target.closest('[data-pv]'),pr=e.target.closest('[data-pr]');\n"
+    '  if(pv){\n'
+    "    post('/api/backup/verify',{path:(PORTLIST&&PORTLIST.items||[]).filter(function(x){\n"
+    "      return x.id===pv.dataset.pv})[0].path},function(v){\n"
+    "      document.getElementById('portresult').textContent=portableMsg(v);toast(portableMsg(v));\n"
+    '    });\n'
+    '    return;\n'
+    '  }\n'
+    '  if(pr){\n'
+    "    if(!confirm(T('v2.port_restore_confirm')))return;\n"
+    "    post('/api/backup/import/restore',{id:pr.dataset.pr},function(d){\n"
+    "      if(!d.ok){toast(d.error||T('web.err_fail'));return}\n"
+    "      toast(T('v2.backup_restored',{n:d.n}));loadBackup();\n"
     '    });\n'
     '  }\n'
     '});\n'
