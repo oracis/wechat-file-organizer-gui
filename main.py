@@ -54,6 +54,11 @@
            P1/P2/P3 三级安全加固（CSRF 常量时间比较、请求体 32MB 上限、封账守卫
            大小写归一、内嵌脚本 JSON 转义、POST 兜底文案收敛、预览 Range 白名单、
            危险确认令牌总量上限 64）；665 例全量测试通过，APP_VERSION 升至 1.23.0。
+- v1.24.0：随包 Web 管理器同步 PDF 三档增强——P1 报销包一键合并 PDF（pdfout 纯标准库
+           原生生成：中文字体子集化 Type0/Identity-H 嵌入、原件页级合并、加密/超限降级），
+           P2 PDF 元数据提取（页数/标题/作者/创建时间）、扫描件可解释标记与检索标题加权，
+           P3 扫描版 PDF OCR 兜底（选装渲染器 fitz/pypdfium2 光栅化 + ocr_image 识别，
+           无渲染器回退 P2 标记现状）；713 例全量测试通过，APP_VERSION 升至 1.24.0。
 """
 import os
 import re
@@ -85,7 +90,7 @@ import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.23.1"
+APP_VERSION = "1.24.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

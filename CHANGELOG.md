@@ -7,6 +7,10 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.24.0] - 2027-01-01
+
+随包 Web 管理器同步 PDF 三档增强（报销包一键合并 PDF、PDF 元数据与扫描件标记、扫描版 PDF OCR 兜底），GUI 功能本身无变化；全量 713 例测试通过。明细见以下三条。
+
 ### Web 管理器：扫描版 PDF OCR 兜底（2027-01-01）
 
 - `web-manager/pdfocr.py`（新增，200 行，纯标准库 + 选装渲染器）：P1 收尾项。页光栅化非纯 stdlib 可及，做成**选装增强**——`available()` 探测 pymupdf(fitz) 或 pypdfium2（进程内缓存，都未装则全部入口返回空、行为回退 P2 扫描件标记现状，第三方渲染库不进核心依赖）；`render_pngs()` 逐页渲染为 PNG（内置 stdlib PNG 编码器，BGR/BGRA/RGB 通吃、行尾填充容错、带步长切片搬移避免逐像素循环，限前 3 页、最长边 1700px ≈ A4 145dpi）；`ocr_pdf()` 逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract C API，零子进程），临时 PNG 即用即删，CJK 逐字空格归一与图片 OCR 同口径；`extract_pdf()` 承接 `extract_content` 整个 PDF 分支：文本层胜出 → 加密提示 → OCR 兜底（`source="pdf-ocr"`）→ 扫描件标记四分支。
