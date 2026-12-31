@@ -17,6 +17,12 @@
 - 实机冒烟：隔离 `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA`/`TEMP` 与 `WECHAT_FILES_DIR` 后双入口实测——GUI 主入口窗口标题「微信文件整理助手」正常出现且进程稳定；`--web-server` 入口 `/api/health` 返回 200 `{"ok": true, ...}`，带会话令牌的 `/api/index/status` 与 `/api/index/library.html`（含「离线文档库索引」）均返回 200，新增 `POST /api/invoice/checklist` 带会话令牌与 CSRF 返回 200 结构化「请先勾选单据」响应（确认 P2-3 端点已进 exe）；测试进程与隔离目录已清理无残留。
 - 验证结论：随包 Web 管理器全量 **615 例通过，0 失败 / 0 错误 / 0 跳过**（188.1s；首轮 1 例 `test_17_alias` 偶发 `ConnectionAbortedError: WinError 10053`，单跑该模块 16/16 与重跑全量均通过）；此前 P2-3 已核验 10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）。
 
+#### 补记（2026-12-31）：增强自动探测并记住上次手动选过的目录
+- 新增 `source_dir.py`（纯标准库、无 GUI 依赖）：统一配置读写（原子写）、`last_source_dir` 记忆与探测优先级——`WECHAT_FILES_DIR` 显式环境变量 > 上次手动选过的目录（仍存在时）> 常见固定目录 > `~/Documents` 下有限深度特征扫描。固定候选中加入 Windows 其他固定盘的常见微信目录名及其一层包裹目录（如 `D:\wechat files\WeChat Files`）；嵌套候选先于浅层候选，规避 Windows 大小写不敏感时把包裹目录误命中为微信根目录。
+- `main.py`：`read_config()` 与 `find_wechat_files_dir()` 委托 `source_dir`；`browse_source()` 在用户点「换个文件夹」后调用 `save_last_source_dir()`；`_save_config()` 改为先读取现有配置再合并写回，避免关闭窗口时抹掉已记忆的源目录；更新相关注释与 `_load_config()` 说明。
+- 理由与证据：此前源目录每次启动都重新探测且不保存，自定义路径或非固定盘位置容易触发「未自动找到微信文件夹」红字。新增 `web-manager/tests/test_42_gui_source_memory.py` 7 例（记忆读写与保留其他配置、失效/损坏 fail-safe、探测优先级、其他固定盘候选、Documents 特征扫描回退、main.py 接线静态断言）；隔离 HOME 实跑 GUI 记忆链路 PASS；全量 **622 例通过，0 失败 / 0 错误 / 0 跳过**（210.6s）。README 使用步骤与测试数同步。
+- **注意**：当前 `dist/WeChatFileOrganizer.exe`（v1.22.0，SHA-256 `bce1be64...`）尚未包含本补记，需按 `build.bat` 重新打包后才会生效。
+
 ### P2-3 检索即报销（内容检索结果直达报销包）
 - `wechat_manager.py`（双端共享）：新增 `search_reimbursable()`，在 `search_content()` 结果上逐条关联发票台账，输出 `invoice` 摘要（金额/月份/状态/事项/类型/可报销标记）与 `reimbursable` 汇总（可报销路径、主单据金额合计、附单金额、事项分组）；`GET /api/content/search` 改为返回该结构，保持 `query`/`results`/`count` 兼容。金额按 `reimburse_groups()` 主单据口径、附单不重复计入；已提交/重复/已撤销/非归档单据不可勾选。
 - `web_ui.py`、`web_app_v2.py`、`V2_STRINGS`：内容检索结果增加勾选列、每行金额与事项摘要、全选框、「可报销 N 份 · 事项 G 个 · 合计 ¥M」统计与「从检索结果打包报销」按钮；勾选结果或全部可报销结果经 `openInvPack(paths)` 预置到现有报销包弹窗（单一事项分组时自动带入事项名），打包成功后清空检索勾选；新增 4 条双语词条。

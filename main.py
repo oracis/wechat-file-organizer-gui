@@ -62,6 +62,7 @@ import urllib.request
 from datetime import datetime
 
 import i18n
+import source_dir
 import web_bridge
 
 # v2.9 单 exe 双入口：--web-server 由桥接子进程调用。必须在导入任何 GUI
@@ -93,9 +94,8 @@ except ImportError:
 
 MB = 1024 * 1024
 
-# 用户设置持久化文件
-CONFIG_PATH = os.path.join(os.path.expanduser("~"),
-                           ".wechat_file_organizer_config.json")
+# 用户设置持久化文件（含上次手动选过的微信文件夹）
+CONFIG_PATH = source_dir.DEFAULT_CONFIG_PATH
 
 # 分类规则：内部 key -> 扩展名（显示名由 i18n.cat_name 提供，不随语言变化）
 CATEGORIES = {
@@ -126,12 +126,7 @@ SIZE_FILTER_KEYS = list(i18n.SIZE_KEYS)
 
 def read_config():
     """读取用户设置文件；不存在/损坏时返回 {}。"""
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+    return source_dir.read_config(CONFIG_PATH)
 
 # 常见图片格式：优先用 Pillow 解码（支持 jpg/jpeg/webp），
 # Pillow 不可用时回退到 Tk PhotoImage（仅支持 png/gif/bmp/ppm）。
@@ -346,54 +341,28 @@ def send_to_recycle_bin(paths):
 
 
 # ---------- 路径发现 ----------
-def _scan_for_wechat(root, max_depth=4):
-    """在 root 下有限深度搜索微信文件根目录（含 FileStorage 或 msg 特征目录）。"""
-    if not os.path.isdir(root):
-        return None
-    for dirpath, dirnames, _ in os.walk(root):
-        depth = dirpath[len(root):].count(os.sep)
-        if depth > max_depth:
-            dirnames[:] = []
-            continue
-        for marker in ("FileStorage", "msg"):
-            if marker in dirnames:
-                return dirpath
-    return None
-
-
 def find_wechat_files_dir():
     """自动探测微信文件目录，兼容传统与新版/自定义结构。
 
-    返回最浅的『微信根目录』（如 .../xwechat_files 或 .../wxid_xxx），
-    供 GUI 直接填入源目录框；扫描时会自动启用兼容模式。
+    优先级：环境变量 WECHAT_FILES_DIR > 上次手动选过的目录 > macOS 沙盒 >
+    常见固定目录（家目录与其他固定盘）> ~/Documents 特征目录扫描。
+    返回最浅的『微信根目录』，供 GUI 直接填入源目录框；扫描时会自动启用兼容模式。
     """
-    # 1. 环境变量（高级用户手动指定）
+    # 1. 显式环境变量（最高优先级）
     env = os.environ.get("WECHAT_FILES_DIR")
     if env and os.path.isdir(env):
-        return env
-    home = os.path.expanduser("~")
+        return os.path.normpath(env)
+    # 2. 上次点「换个文件夹」手动选过的目录（仍存在时优先）
+    last = source_dir.load_last_source_dir(CONFIG_PATH)
+    if last:
+        return last
+    # 3. macOS：微信沙盒容器（取最新版本下的账号目录）
     if PLATFORM == "mac":
-        # macOS：微信沙盒容器（取最新版本下的账号目录）
         roots = _mac_wechat_roots()
         if roots:
             return roots[0]
-    # 2. 常见候选目录名（传统 / 新版 / 自定义）
-    candidates = [
-        os.path.join(home, "Documents", "WeChat Files"),
-        os.path.join(home, "Documents", "Weixin Files"),
-        os.path.join(home, "Documents", "xwechat_files"),
-        os.path.join(home, "WeChat Files"),
-        os.path.join(home, "Weixin Files"),
-    ]
-    for c in candidates:
-        if os.path.isdir(c):
-            return c
-    # 3. 有限深度扫描文档目录，按微信特征目录定位
-    docs = os.path.join(home, "Documents")
-    found = _scan_for_wechat(docs, max_depth=4)
-    if found:
-        return found
-    return None
+    # 4. 固定候选与有限深度特征扫描
+    return source_dir.find_wechat_files_dir(CONFIG_PATH, use_memory=False)
 
 
 def _is_account_dir(d):
@@ -863,7 +832,7 @@ class OrganizerApp:
         # 切换语言时重建界面：为 True 表示本次 _build_ui 是重建，不重复自动扫描
         self._rebuilding = False
 
-        # 加载上次使用的设置（源目录仍每次自动探测，不保存）
+        # 加载上次使用的设置（源目录优先恢复上次手动选过的目录，见 source_dir.py）
         self._load_config()
 
         # 微信加密文件默认不勾选（复制后可能无法直接打开）
@@ -1428,6 +1397,7 @@ class OrganizerApp:
     def browse_source(self):
         d = filedialog.askdirectory(title=i18n.t("dialog.src_title"))
         if d:
+            source_dir.save_last_source_dir(d, CONFIG_PATH)
             self.source_dir.set(d)
             self.src_hint.configure(text="")
             self.organize_btn.configure(state="disabled")
@@ -2606,7 +2576,7 @@ class OrganizerApp:
 
     # ---------- 设置记忆 + 打开输出文件夹 ----------
     def _load_config(self):
-        """从配置文件恢复上次使用的设置（不保存源目录）。
+        """从配置文件恢复上次使用的设置（含上次手动选过的源目录）。
 
         v1.17.0 起配置里保存的是 ASCII key；旧版本保存过的中文值会自动迁移，
         用户升级后无需重新设置。
@@ -2648,8 +2618,9 @@ class OrganizerApp:
                     self.cat_enabled[key].set(v)
 
     def _save_config(self):
-        """保存当前设置到配置文件（一律保存 ASCII key 与语言代码）。"""
-        cfg = {
+        """保存当前设置到配置文件（一律保存 ASCII key 与语言代码，保留已记忆的源目录）。"""
+        cfg = source_dir.read_config(CONFIG_PATH)
+        cfg.update({
             "lang": i18n.get_lang(),
             "scheme": self._scheme_key(),
             "dedupe": self.dedupe.get(),
@@ -2660,16 +2631,9 @@ class OrganizerApp:
             "min_mb": self.min_mb.get(),
             "dest_dir": self.dest_dir.get(),
             "categories": {c: v.get() for c, v in self.cat_enabled.items()},
-        }
+        })
         self._cfg = cfg
-        try:
-            d = os.path.dirname(CONFIG_PATH)
-            if d:
-                os.makedirs(d, exist_ok=True)
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        except OSError:
-            pass
+        source_dir.save_config(cfg, CONFIG_PATH)
 
     def _on_close(self):
         """关闭窗口时保存设置并退出。"""
