@@ -237,7 +237,7 @@ python3 -m pip install pyinstaller pillow pyzipper
 pyinstaller --windowed --name WeChatFileOrganizer --add-data "web-manager:web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py
 # 产物 dist/WeChatFileOrganizer.app；如需安装包：
 pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
-  --version 1.21.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
+  --version 1.22.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
 ```
 
 ---

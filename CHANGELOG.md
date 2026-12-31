@@ -11,6 +11,12 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 桌面 GUI v1.22.0：随包 Web 管理器同步 P2-3 并重新打包 exe
+- `main.py`：`APP_VERSION` 由 `1.21.0` 升至 `1.22.0`，顶部版本说明补 v1.22.0 条目；`README.md` macOS 手动打包命令的 `pkgbuild --version` 同步至 `1.22.0`。理由是把 P2-3「检索即报销」及勾选优化/一键导出清单随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
+- 重新打包 `dist/WeChatFileOrganizer.exe`（22,539,386 B，SHA-256 `bce1be643969a36ae41d983cc06a8f94520fdfa64017f0ebb688826cb26a8a4e`，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--paths "web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **56 个 .py 源文件与仓库逐字节一致**（含 P2-3 改动的 `wechat_manager.py`、`web_ui.py`、`web_app_v2.py`），主脚本字节码含 `1.22.0`，`PYZ.pyz` 含 316 个模块（含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`）。打包临时 `WeChatFileOrganizer.spec` 与 `build/work` 已清理，仅保留 `build/venv` 与最终产物。
+- 实机冒烟：隔离 `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA`/`TEMP` 与 `WECHAT_FILES_DIR` 后双入口实测——GUI 主入口窗口标题「微信文件整理助手」正常出现且进程稳定；`--web-server` 入口 `/api/health` 返回 200 `{"ok": true, ...}`，带会话令牌的 `/api/index/status` 与 `/api/index/library.html`（含「离线文档库索引」）均返回 200，新增 `POST /api/invoice/checklist` 带会话令牌与 CSRF 返回 200 结构化「请先勾选单据」响应（确认 P2-3 端点已进 exe）；测试进程与隔离目录已清理无残留。
+- 验证结论：随包 Web 管理器全量 **615 例通过，0 失败 / 0 错误 / 0 跳过**（188.1s；首轮 1 例 `test_17_alias` 偶发 `ConnectionAbortedError: WinError 10053`，单跑该模块 16/16 与重跑全量均通过）；此前 P2-3 已核验 10 个共享模块双端逐字节一致。exe 未入 git（`.gitignore` 忽略 `dist/`）。
+
 ### P2-3 检索即报销（内容检索结果直达报销包）
 - `wechat_manager.py`（双端共享）：新增 `search_reimbursable()`，在 `search_content()` 结果上逐条关联发票台账，输出 `invoice` 摘要（金额/月份/状态/事项/类型/可报销标记）与 `reimbursable` 汇总（可报销路径、主单据金额合计、附单金额、事项分组）；`GET /api/content/search` 改为返回该结构，保持 `query`/`results`/`count` 兼容。金额按 `reimburse_groups()` 主单据口径、附单不重复计入；已提交/重复/已撤销/非归档单据不可勾选。
 - `web_ui.py`、`web_app_v2.py`、`V2_STRINGS`：内容检索结果增加勾选列、每行金额与事项摘要、全选框、「可报销 N 份 · 事项 G 个 · 合计 ¥M」统计与「从检索结果打包报销」按钮；勾选结果或全部可报销结果经 `openInvPack(paths)` 预置到现有报销包弹窗（单一事项分组时自动带入事项名），打包成功后清空检索勾选；新增 4 条双语词条。

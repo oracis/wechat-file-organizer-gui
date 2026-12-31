@@ -45,6 +45,9 @@
 - v1.21.0：随包 Web 管理器同步至当前主线（P1-1 可选增量游标、P1-2 报销交付包升级、
            P1-3 可携带归档与 SHA-256 完整性校验、P1-4 离线文档库索引页与默认关闭的 OCR 侧车；
            607 例全量测试通过），GUI 功能本身无变化。
+- v1.22.0：随包 Web 管理器同步 P2-3「检索即报销」（内容检索结果关联发票台账、
+           按事项勾选、一键导出 A4 打印 HTML/CSV 报销清单与直接从检索结果打包报销；
+           615 例全量测试通过），GUI 功能本身无变化。
 """
 import os
 import re
@@ -75,7 +78,7 @@ import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.21.0"
+APP_VERSION = "1.22.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
