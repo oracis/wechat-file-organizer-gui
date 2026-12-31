@@ -9,38 +9,20 @@
 
 ## [1.24.0] - 2027-01-01
 
-随包 Web 管理器同步 PDF 三档增强（报销包一键合并 PDF、PDF 元数据与扫描件标记、扫描版 PDF OCR 兜底），GUI 功能本身无变化；全量 713 例测试通过。明细见以下三条。
+随包 Web 管理器同步 PDF 三档增强，GUI 功能本身无变化；全量 713 例测试通过（203.5s，0 失败/0 错误/0 跳过）。逐项实现明细见提交 3e2b16e / 105b561 / 237ab65 的提交信息。
 
-### Web 管理器：扫描版 PDF OCR 兜底（2027-01-01）
+### Added
+- **报销包一键合并 PDF**（P1）：`web-manager/pdfout.py`（新增，1,576 行，纯标准库）原生生成报销汇总 PDF——系统中文字体子集化 Type0/Identity-H 嵌入、原件 PDF 页级合并（资源闭包拷贝 + 防环）、A4 流式排版与页满重绘表头；加密/超限（单件 30 MB / 60 页、总计 300 页）/解析失败原件跳过并如实登记，不阻断打包。打包弹窗新增「附报销汇总.pdf」勾选框（默认开）。
+- **PDF 元数据提取**（P2）：解析页数与标题/作者/创建时间（`/Info` 三路定位兜底、UTF-16BE 解码、`D:` 日期归一）；详情弹窗异步显示「页数 · 标题 · 作者 · 创建」行，新增 `/api/pdfmeta` 端点（安全守卫）。
+- **扫描件可解释标记**（P2）：无文本层 PDF 索引打标（搜「扫描件」即列出全部）、加密件单独提示；扫描发票进报销台账标 `scanned`/`needs_review`（此前静默消失）。
+- **扫描版 PDF OCR 兜底**（P3）：`web-manager/pdfocr.py`（新增，200 行，选装增强）——`available()` 探测 pymupdf(fitz)/pypdfium2 光栅化（内置 stdlib PNG 编码器，限前 3 页、最长边 1700px），逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract，零子进程）；无渲染器自动回退扫描件标记现状，第三方渲染库不进核心依赖。
 
-- `web-manager/pdfocr.py`（新增，200 行，纯标准库 + 选装渲染器）：P1 收尾项。页光栅化非纯 stdlib 可及，做成**选装增强**——`available()` 探测 pymupdf(fitz) 或 pypdfium2（进程内缓存，都未装则全部入口返回空、行为回退 P2 扫描件标记现状，第三方渲染库不进核心依赖）；`render_pngs()` 逐页渲染为 PNG（内置 stdlib PNG 编码器，BGR/BGRA/RGB 通吃、行尾填充容错、带步长切片搬移避免逐像素循环，限前 3 页、最长边 1700px ≈ A4 145dpi）；`ocr_pdf()` 逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract C API，零子进程），临时 PNG 即用即删，CJK 逐字空格归一与图片 OCR 同口径；`extract_pdf()` 承接 `extract_content` 整个 PDF 分支：文本层胜出 → 加密提示 → OCR 兜底（`source="pdf-ocr"`）→ 扫描件标记四分支。
-- `web-manager/wechat_manager.py`：`extract_content` PDF 分支移交 `pdfocr.extract_pdf`（源码净减约 280 字符，实测 249,617 保持 `test_19` 上限内）；索引 OCR 统计与 `pdf_meta` 落库条件纳入 `pdf-ocr`；前端检索结果 `pdf-ocr` 显示文档类图标与页数/标题角标。`scan_files` 经 extractor 自动受益：扫描发票 OCR 文本正常识别进台账（不再停留 `needs_review`）。
-- 测试：`tests/test_49_pdfocr.py`（新增 19 例：PNG 编码器 BGRA/RGB 含行尾填充往返（纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支、`extract_content` 集成、`scan_files` 对 pdf-ocr 正常识别、索引统计与前端断言）；`test_43` 修复日历绑定缺陷（4 个 HTTP 集成用例夹具日期硬编码 2026-12，跨月即红，改为系统当月动态对齐，stash 基线复现实锤与本轮改动无关）；`test_48` 扫描件用例补渲染器确定性置空、标记实现断言随分支移交改指 pdfocr；`test_28` JS 指纹更新。口径：全量 694 → **713 例**（203.5s，0 失败/0 错误/0 跳过）。
-- 技能包：`scripts/` 同步 `pdfocr.py`（新增）、`wechat_manager.py`、`web_app_v2.py`，双端 14 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（694 → 713，补 OCR 兜底条目）。
-- 文档：README / PRD / SYSTEM_DESIGN 测试口径 713 例 / 49 个 `test_*.py`，SD 测试表补 test_49 行、模块表补 pdfocr 行、共享一致 13 → 14 个模块、§3.3 补 OCR 兜底集成描述；分析文档三档方案全部标记完成。
-- 留下批不在本次：无。端到端实测：渲染 + Windows OCR 识别「电子发票金额一百元整」0.5s（pypdfium2 路径）。
-- 验证：test_49 19/19 绿；全量 713/713（203.5s）；双端比对逐字节一致；三处 SHA 回读见下一条提交。
-
-### Web 管理器：PDF 元数据 + 扫描件标记 + 检索标题加权（2026-12-31）
-
-- `web-manager/pdfout.py`：新增 `pdf_meta()` / `pdf_meta_file()`（P2）——解析页数与 `/Info` 字典，Info 定位三路兜底（trailer 字典 → XRef 流字典 → 含 Producer/CreationDate 键集的裸对象启发式），UTF-16BE(BOM) 标题解码、`D:` 日期归一为 `YYYY-MM-DD HH:MM:SS`（月日缺省 01、时分秒缺省 00）；加密/垃圾/超限一律降级 `ok=False` 不抛异常。
-- `web-manager/wechat_manager.py`：索引时 PDF 记录落 `title`/`pages`；检索 AND 匹配域扩到标题（正文或标题任一含全部关键词即命中）、标题全命中加权排前，结果行带 `title`/`pages`；`extract_content()` 对无文本层 PDF 返回 `[无文本层（扫描件）：未提取到可检索文字]` 可解释标记（搜「扫描件」即列出全部无文本层 PDF），加密件单独提示 `[PDF 已加密：无法提取文本]`；新增 `/api/pdfmeta` 端点（`is_safe_preview` 守卫）。`wechat_manager.py` 249,839 字符保持 `test_19` 250000 上限内（第二批长文案外移 `v2strings.MISC_STRINGS`）。
-- `web-manager/invoice.py`：新增 `SCANNED_PDF_MARK`；`scan_files` 把扫描件 PDF 进台账并标 `scanned`/`needs_review`（此前静默失败直接消失）。
-- 前端：详情弹窗对 PDF 异步拉取 `/api/pdfmeta` 显示「页数 · 标题 · 作者 · 创建（加密）」元数据行（`web_app.py`）；内容检索结果对 PDF 显示页数/标题角标（`web_app_v2.py`）；新增词条 `v2.pdf_pages`。PDF 内嵌预览（`<embed>` + sandbox CSP）此前已存在，本轮核实可用。
-- 测试：`tests/test_48_pdfmeta.py`（新增 13 例：三路 Info 定位、UTF-16BE 与日期变体、加密/垃圾/超限降级、扫描件与加密标记、`scan_files` 台账进件、检索标题加权与标题独有命中、端点守卫、前端与词条断言）；`test_28` JS 指纹更新。口径：全量 681 → **694 例**（208.0s，0 失败/0 错误/0 跳过）；README / PRD / SYSTEM_DESIGN 测试口径同步 694 例 / 48 个 `test_*.py`，SD 测试表补 test_48 行、模块表行数与字符数刷新。
-- 技能包：`scripts/` 同步 `pdfout.py`、`invoice.py`、`wechat_manager.py`、`v2strings.py`、`web_app.py`、`web_app_v2.py`，双端 13 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（681 → 694）。
-- 留下批不在本次：无。缩略图（PDF.js 嵌入）经评估**不做**：前端约 +1MB 与静态分析姿态冲突，以元数据角标代替（用户 2026-12-31 决策）。
-- 验证：test_48 13/13 绿；全量 694/694（208.0s）；双端比对逐字节一致；三处 SHA 回读见下一条提交。
-
-
-### Web 管理器：报销包一键合并 PDF（2026-12-31）
-
-- `web-manager/pdfout.py`（新增，1,465 行，纯标准库）：报销汇总 PDF 原生生成管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化，以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），Catalog→Pages 树取页；`PdfDoc.import_page()` 资源闭包拷贝（字体/图片/XObject 引用重排 + 防环）；排版层 A4 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。加密、超限（单件 30 MB / 60 页，总计 300 页）与解析失败原件跳过并在台账页如实登记，不影响包内其余内容。三重实现级证据：pypdf 结构校验（xref 逐对象偏移精确）、pdfium 渲染目检（中文/ASCII 字距正常、页脚页码注入）、真实第三方 PDF 并入（95 页 0.81s）。
-- `web-manager/wechat_manager.py`：`invoice_pack` 增 `include_print_pdf`（默认开，前端勾选框 `v2.inv_pack_pdf` 双语词条），extras 增加 `报销事项汇总.pdf`（`pdfout.pack_pdf_extra`），生成失败仅返回 `pdf_warn` 不阻断打包；P2-3 检索即报销 11 条 `cc_*` 词条外移至 `web-manager/v2strings.py`（新增，21 行，经 `V2_STRINGS.update()` 合并），源码保持 `test_19` 250000 字符上限内（实测 249,666）。
-- 前端：`web_ui.py` 打包弹窗加「附报销汇总.pdf」勾选框；`web_app_v2.py` 补模板偏好联动、POST body `include_print_pdf` 与 `pdf_warn` toast。
-- 测试：`tests/test_47_pdfout.py`（新增 16 例：字体子集往返、结构与 xref、页合并与资源闭包、加密/坏件降级、无字体降级、wrap 禁排、打包集成、前端与词条、解析器鲁棒性）；`test_15_reimbursement.py` 精确包内容断言处补 `include_print_pdf=False`；`test_28` JS 指纹更新。口径：全量 665 → **681 例**（370.3s，0 失败/0 错误/0 跳过，实测需可选依赖 `pyzipper`）；README / PRD / SYSTEM_DESIGN 测试口径同步 681 例 / 47 个 `test_*.py`，SD 测试表补 test_47 行、模块表补 pdfout/v2strings 行、共享一致 11 → 13 个模块。
-- 技能包：`scripts/` 同步 `pdfout.py`、`v2strings.py`、`wechat_manager.py`、`web_app_v2.py`、`web_ui.py`，双端逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 口径同步（665 → 681，报销包内容补 PDF 交付物）。
-
+### Changed
+- 检索增强：PDF 标题纳入 AND 匹配域且全命中加权排前，结果行带页数/标题角标；`pdf-ocr` 结果显示文档类图标。
+- `wechat_manager.py` 长词条外移至 `v2strings.py`（新增），源码 249,617 字符保持 `test_19` 250,000 上限内。
+- 测试：新增 test_47/48/49 共 48 例，全量 665 → 713 例；`test_43` 修复日历绑定缺陷（夹具日期改系统当月动态对齐，与本轮改动无关）；`test_28` JS 指纹更新。
+- 文档与技能包：README / PRD / SYSTEM_DESIGN / SKILL.md / manifest.yaml 口径同步（713 例 / 49 个 `test_*.py`）；技能包 `scripts/` 双端 14 模块逐字节一致。
+- 决策记录：PDF 缩略图（PDF.js 嵌入）不做——前端约 +1MB 与静态分析姿态冲突，以元数据角标代替（2026-12-31 决策）。
 
 ## [1.23.1] - 2026-12-31
 
