@@ -1,0 +1,10 @@
+# 统一编辑器的行尾与编码：文本文件一律 LF，仅 .bat 保留 CRLF（cmd 解析依赖）。
+# 仓库层另有 .gitattributes（text=auto eol=lf）+ 本地 core.safecrlf=true 兜底。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+
+[*.bat]
+end_of_line = crlf
