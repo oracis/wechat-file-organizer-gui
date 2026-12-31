@@ -7,6 +7,16 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+### Web 管理器：扫描版 PDF OCR 兜底（2027-01-01）
+
+- `web-manager/pdfocr.py`（新增，200 行，纯标准库 + 选装渲染器）：P1 收尾项。页光栅化非纯 stdlib 可及，做成**选装增强**——`available()` 探测 pymupdf(fitz) 或 pypdfium2（进程内缓存，都未装则全部入口返回空、行为回退 P2 扫描件标记现状，第三方渲染库不进核心依赖）；`render_pngs()` 逐页渲染为 PNG（内置 stdlib PNG 编码器，BGR/BGRA/RGB 通吃、行尾填充容错、带步长切片搬移避免逐像素循环，限前 3 页、最长边 1700px ≈ A4 145dpi）；`ocr_pdf()` 逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract C API，零子进程），临时 PNG 即用即删，CJK 逐字空格归一与图片 OCR 同口径；`extract_pdf()` 承接 `extract_content` 整个 PDF 分支：文本层胜出 → 加密提示 → OCR 兜底（`source="pdf-ocr"`）→ 扫描件标记四分支。
+- `web-manager/wechat_manager.py`：`extract_content` PDF 分支移交 `pdfocr.extract_pdf`（源码净减约 280 字符，实测 249,617 保持 `test_19` 上限内）；索引 OCR 统计与 `pdf_meta` 落库条件纳入 `pdf-ocr`；前端检索结果 `pdf-ocr` 显示文档类图标与页数/标题角标。`scan_files` 经 extractor 自动受益：扫描发票 OCR 文本正常识别进台账（不再停留 `needs_review`）。
+- 测试：`tests/test_49_pdfocr.py`（新增 19 例：PNG 编码器 BGRA/RGB 含行尾填充往返（纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支、`extract_content` 集成、`scan_files` 对 pdf-ocr 正常识别、索引统计与前端断言）；`test_43` 修复日历绑定缺陷（4 个 HTTP 集成用例夹具日期硬编码 2026-12，跨月即红，改为系统当月动态对齐，stash 基线复现实锤与本轮改动无关）；`test_48` 扫描件用例补渲染器确定性置空、标记实现断言随分支移交改指 pdfocr；`test_28` JS 指纹更新。口径：全量 694 → **713 例**（203.5s，0 失败/0 错误/0 跳过）。
+- 技能包：`scripts/` 同步 `pdfocr.py`（新增）、`wechat_manager.py`、`web_app_v2.py`，双端 14 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（694 → 713，补 OCR 兜底条目）。
+- 文档：README / PRD / SYSTEM_DESIGN 测试口径 713 例 / 49 个 `test_*.py`，SD 测试表补 test_49 行、模块表补 pdfocr 行、共享一致 13 → 14 个模块、§3.3 补 OCR 兜底集成描述；分析文档三档方案全部标记完成。
+- 留下批不在本次：无。端到端实测：渲染 + Windows OCR 识别「电子发票金额一百元整」0.5s（pypdfium2 路径）。
+- 验证：test_49 19/19 绿；全量 713/713（203.5s）；双端比对逐字节一致；三处 SHA 回读见下一条提交。
+
 ### Web 管理器：PDF 元数据 + 扫描件标记 + 检索标题加权（2026-12-31）
 
 - `web-manager/pdfout.py`：新增 `pdf_meta()` / `pdf_meta_file()`（P2）——解析页数与 `/Info` 字典，Info 定位三路兜底（trailer 字典 → XRef 流字典 → 含 Producer/CreationDate 键集的裸对象启发式），UTF-16BE(BOM) 标题解码、`D:` 日期归一为 `YYYY-MM-DD HH:MM:SS`（月日缺省 01、时分秒缺省 00）；加密/垃圾/超限一律降级 `ok=False` 不抛异常。

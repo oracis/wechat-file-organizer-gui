@@ -43,6 +43,7 @@ import pathguard  # v2.12.1 实现级路径边界守卫（纯标准库）
 import reimburse_templates
 import monthly_close  # 月度封账（纯标准库）
 import pdfout  # P1-PDF 报销汇总 PDF 生成与原件页合并（纯标准库）
+import pdfocr  # P1-PDF 扫描件 OCR 兜底（选装渲染器；未装回退扫描件标记）
 import v2strings  # V2 词条外移仓（控制主模块 250000 字符预算）
 
 # ---------------- 配置 ----------------
@@ -1382,16 +1383,7 @@ def extract_content(path):
     if ext in OOXML_EXTS:
         return _ooxml_text(path, ext), "ooxml"
     if ext in PDF_EXTS:
-        text = _pdf_text(path)
-        if text:
-            return text, "pdf"
-        try:
-            if pdfout.pdf_meta_file(path).get("encrypted"):
-                return "[PDF 已加密：无法提取文本]", "pdf"
-        except Exception:
-            pass
-        # 扫描件标记：静默失败变可解释结果，搜「扫描件」即可列出全部无文本层 PDF
-        return "[%s：未提取到可检索文字]" % invoice.SCANNED_PDF_MARK, "pdf"
+        return pdfocr.extract_pdf(path, _pdf_text, ocr_image)
     if ext in IMAGE_EXTS:
         text = ocr_image(path)
         # Windows OCR 常把中文逐字用空格分开，归一化后检索更自然
@@ -1659,9 +1651,9 @@ def index_worker(opts):
                         INDEX["skipped"] += 1
                     continue
                 text, source = extract_content(ap)
-                meta = pdfout.pdf_meta_file(ap) if source == "pdf" else None
+                meta = pdfout.pdf_meta_file(ap) if source.startswith("pdf") else None
                 with INDEX_LOCK:
-                    if source == "ocr":
+                    if source in ("ocr", "pdf-ocr"):
                         INDEX["ocr"] += 1
                         if not text:
                             INDEX["ocr_fail"] += 1

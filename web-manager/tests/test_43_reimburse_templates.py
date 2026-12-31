@@ -3,7 +3,10 @@
 import os
 import sys
 import json
+import time
 import unittest
+
+_CUR = time.strftime("%Y-%m")  # HTTP 层 month_now 取系统当月，夹具须与之对齐
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -183,7 +186,7 @@ class TestReimburseTemplates(unittest.TestCase):
             sb.start_server()
             p = os.path.join(sb.dest, "inv.pdf")
             m.save_invoices([rec(p, "inv.pdf", 260.0, number="12345671",
-                                 date="2026-12-16")])
+                                 date=_CUR + "-16")])
             st, d = sb.api("/api/reimburse/templates")
             self.assertEqual(st, 200)
             self.assertTrue(d["ok"])
@@ -276,7 +279,7 @@ class TestReimburseTemplates(unittest.TestCase):
     def test_exceptions_atomic_save_corrupt_fallback_and_matching(self):
         with Sandbox() as sb:
             p = os.path.join(sb.dest, "inv.pdf")
-            recs = [rec(p, "inv.pdf", 100.0)]
+            recs = [rec(p, "inv.pdf", 100.0, date=_CUR + "-16")]
             items, tpl, err = rt.upsert_template(
                 [], {"name": "差旅", "months": "current"}, m.TPL_PATH)
             self.assertIsNone(err)
@@ -336,7 +339,7 @@ class TestReimburseTemplates(unittest.TestCase):
                               "cat": "documents", "text": "发票",
                               "source": "text", "ts": 1.0}})
             m.save_invoices([rec(p, "inv.pdf", 260.0, number="12345671",
-                                 date="2026-12-16")])
+                                 date=_CUR + "-16")])
             st, d = sb.api("/api/reimburse/templates/save", {
                 "name": "差旅", "months": "current", "enabled": True,
                 "required_docs": [{"doc_type": "receipt", "label": "回单", "min": 1}]})
@@ -501,9 +504,9 @@ class TestSubmissionInjection(unittest.TestCase):
                                "cat": "documents", "text": "差旅 回单",
                                "source": "text", "ts": 1.0}})
             m.save_invoices([
-                rec(p, "inv.pdf", 260.0, number="12345671", date="2026-12-16"),
+                rec(p, "inv.pdf", 260.0, number="12345671", date=_CUR + "-16"),
                 rec(p2, "bank.pdf", 260.0, doc_type="receipt",
-                    date="2026-12-16"),
+                    date=_CUR + "-16"),
             ])
             st, d = sb.api("/api/reimburse/templates/save", {
                 "name": "差旅报销", "months": "current", "enabled": True,
@@ -520,8 +523,8 @@ class TestSubmissionInjection(unittest.TestCase):
             self.assertEqual(st, 200)
             sub = prev["submission"]
             self.assertEqual(sub["buyer"], "甲公司")
-            self.assertEqual(sub["note"], "2026-12 差旅报销 共2份 ¥520.00")
-            self.assertEqual(sub["title"], "2026-12 差旅报销汇总")
+            self.assertEqual(sub["note"], _CUR + " 差旅报销 共2份 ¥520.00")
+            self.assertEqual(sub["title"], _CUR + " 差旅报销汇总")
 
             st, hdr, body = sb.http("/api/invoice/checklist", {
                 "paths": [p, p2], "format": "html", "template_id": tid})
@@ -530,7 +533,7 @@ class TestSubmissionInjection(unittest.TestCase):
             self.assertIn("提交口径", text)
             self.assertIn("甲公司", text)
             self.assertIn("市场部", text)
-            self.assertIn("2026-12 差旅报销 共2份 ¥520.00", text)
+            self.assertIn(_CUR + " 差旅报销 共2份 ¥520.00", text)
 
             st, pack = sb.api("/api/invoice/pack", {
                 "paths": [p, p2], "event": "差旅报销", "template_id": tid})

@@ -548,9 +548,9 @@ _JS_V2_P6 = (
     "  var tb=document.getElementById('tc');\n"
     "  document.getElementById('ec').style.display=CRES.length?'none':'';\n"
     '  tb.innerHTML=CRES.map(function(x){\n'
-    "    var cls=x.source==='ocr'?'t-videos':(x.source==='pdf'?'t-documents':'t-images');\n"
+    "    var cls=x.source==='ocr'?'t-videos':(x.source==='pdf'||x.source==='pdf-ocr')?'t-documents':'t-images';\n"
     "    var inv=x.invoice||null,ok=!!(inv&&inv.eligible);\n"
-    "    var pdfm=(x.source==='pdf'&&(x.pages||x.title))?('<div class=\"mut\" style=\"font-size:11px\">'+(x.pages?T('v2.pdf_pages',{n:x.pages}):'')+(x.pages&&x.title?' · ':'')+esc(x.title||'')+'</div>'):'';\n"
+    "    var pdfm=((x.source==='pdf'||x.source==='pdf-ocr')&&(x.pages||x.title))?('<div class=\"mut\" style=\"font-size:11px\">'+(x.pages?T('v2.pdf_pages',{n:x.pages}):'')+(x.pages&&x.title?' · ':'')+esc(x.title||'')+'</div>'):'';\n"
     "    var meta=ok?('<div class=\"mut\" style=\"font-size:11px\">'+esc(invMoney(inv.amount||0))+' · '+esc(inv.group||inv.month||'')+'</div>'):'';\n"
     "    return '<tr><td><input type=\"checkbox\" class=\"ccsel\" data-cc=\"'+esc(x.path)+'\"'+(ok?(CSEL.has(x.path)?' checked':''):' disabled')+'></td>'+\n"
     '      \'<td class="name" title="\'+esc(x.path)+\'">\'+esc(x.name)+meta+\'</td>\'+\n'

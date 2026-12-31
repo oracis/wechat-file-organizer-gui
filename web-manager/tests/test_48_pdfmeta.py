@@ -3,12 +3,14 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sandbox import Sandbox  # noqa: E402
 import pdfout  # noqa: E402
 import invoice  # noqa: E402
+import pdfocr  # noqa: E402
 import web_app  # noqa: E402
 import web_app_v2  # noqa: E402
 import wechat_manager as m  # noqa: E402
@@ -134,15 +136,18 @@ class TestScannedMarker(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_FONT, "本机无可嵌入中文字体")
     def test_extract_content_marks_scanned_pdf(self):
-        p = _boot_pdf(os.path.join(self.tmp, "scan.pdf"), "扫描件甲", with_text=False)
-        text, source = m.extract_content(p)
-        self.assertEqual(source, "pdf")
-        self.assertIn(invoice.SCANNED_PDF_MARK, text)
-        # 有文本层的 PDF（字面串文本）不打标记
-        p2 = _lit_pdf(os.path.join(self.tmp, "text.pdf"), "Hello Invoice")
-        text2, _src2 = m.extract_content(p2)
-        self.assertNotIn(invoice.SCANNED_PDF_MARK, text2)
-        self.assertIn("Hello Invoice", text2)
+        # 渲染器探测置空：OCR 兜底（P1）关闭，验证「扫描件标记」现状行为确定性
+        with mock.patch.object(m.pdfocr, "available", return_value=""):
+            p = _boot_pdf(os.path.join(self.tmp, "scan.pdf"), "扫描件甲",
+                          with_text=False)
+            text, source = m.extract_content(p)
+            self.assertEqual(source, "pdf")
+            self.assertIn(invoice.SCANNED_PDF_MARK, text)
+            # 有文本层的 PDF（字面串文本）不打标记
+            p2 = _lit_pdf(os.path.join(self.tmp, "text.pdf"), "Hello Invoice")
+            text2, _src2 = m.extract_content(p2)
+            self.assertNotIn(invoice.SCANNED_PDF_MARK, text2)
+            self.assertIn("Hello Invoice", text2)
 
     def test_extract_content_marks_encrypted_pdf(self):
         p = os.path.join(self.tmp, "enc.pdf")
@@ -214,7 +219,9 @@ class TestFrontendAndEndpoint(unittest.TestCase):
         src = open(m.__file__, encoding="utf-8").read()
         self.assertIn('path == "/api/pdfmeta"', src)
         self.assertIn("pdfout.pdf_meta_file(p)", src)
-        self.assertIn("invoice.SCANNED_PDF_MARK", src)
+        self.assertIn("pdfocr.extract_pdf", src)  # PDF 分支已移交 pdfocr（P1 OCR 兜底）
+        pocr = open(pdfocr.__file__, encoding="utf-8").read()
+        self.assertIn("invoice.SCANNED_PDF_MARK", pocr)  # 扫描件标记实现在 pdfocr
         self.assertIn('"title": (meta or {}).get("title", "")', src)
 
     def test_pdfmeta_endpoint_guarded(self):
