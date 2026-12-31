@@ -470,7 +470,9 @@ class TestShareApi(unittest.TestCase):
             st, d = self.sb.api("/api/share/zip", {"paths": [self.file]})
         self.assertEqual(st, 200)
         self.assertFalse(d["ok"])
-        self.assertIn("boom", d["error"])
+        # P2 加固：兜底只回通用文案，内部异常细节（boom）不得回传前端
+        self.assertNotIn("boom", json.dumps(d))
+        self.assertEqual(d["error"], "internal error")
         st, d = self.sb.api("/api/share/zip", {"paths": [self.file],
                                                "template": "[原名]"})
         self.assertTrue(d["ok"], "异常兜底后服务应仍可用")

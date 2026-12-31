@@ -5106,6 +5106,14 @@ def _v2t(key, **kwargs):
     return text
 
 
+_RANGE_RE = re.compile(r"^bytes=\d+-\d*$")
+
+
+def _js_html(v):
+    """内嵌脚本的 JSON：转义 </ 防止提前闭合。"""
+    return json.dumps(v).replace("</", "<\\/")
+
+
 def _i18n_script():
     """注入前端扁平词典 {lang: {key: text}}，并转义 < 防止提前闭合 script。"""
     merged = dict(i18n.STRINGS)
@@ -5236,14 +5244,13 @@ class Handler(_BaseHandler):
                 session_js = (
                     "try{sessionStorage.setItem('wfom_session',%s)}catch(e){};"
                     "try{history.replaceState(null,'',%s)}catch(e){};" %
-                    (json.dumps(ACCESS_TOKEN), json.dumps(loc)))
+                    (_js_html(ACCESS_TOKEN), _js_html(loc)))
             html = HTML.replace("__SESSIONJS__", session_js)
-            html = html.replace("__DESTJS__", json.dumps(dest_dir(), ensure_ascii=False))
-            html = html.replace("__BACKUPROOTJS__", json.dumps(BACKUP_DIR, ensure_ascii=False))
-            html = html.replace("__CSRFJS__", json.dumps(CSRF_TOKEN))
+            for k, v in (("__DESTJS__", dest_dir()), ("__BACKUPROOTJS__", BACKUP_DIR),
+                         ("__CSRFJS__", CSRF_TOKEN), ("__LANGJS__", i18n.get_lang())):
+                html = html.replace(k, _js_html(v))
             html = html.replace("__DEST__", dest_dir().replace("&", "&amp;").replace("<", "&lt;"))
             html = html.replace("__I18NJS__", _i18n_script())
-            html = html.replace("__LANGJS__", json.dumps(i18n.get_lang()))
             return self.send_html(html)
         if path == "/api/lang":
             return self.send_json({"lang": i18n.get_lang(),
@@ -5357,10 +5364,8 @@ class Handler(_BaseHandler):
         if path == "/api/rules/preview":
             return self.send_json(rule_preview(qs.get("id", [""])[0]))
         if path == "/api/backup/detail":
-            qs = parse_qs(urlparse(self.path).query)
             return self.send_json(backup_file_detail(qs.get("id", [""])[0]) or {})
         if path == "/api/backup/verify":
-            qs = parse_qs(urlparse(self.path).query)
             bid = qs.get("id", [""])[0]
             _, task_dir = _backup_meta(bid)
             return self.send_json(portable_verify(task_dir) if task_dir
@@ -5368,7 +5373,6 @@ class Handler(_BaseHandler):
         if path == "/api/backup/imports":
             return self.send_json(portable_import_list())
         if path == "/api/preview":
-            qs = parse_qs(urlparse(self.path).query)
             p = qs.get("path", [""])[0]
             if not is_safe_preview(p):
                 return self.send_json({"error": "forbidden or missing"})
@@ -5387,16 +5391,15 @@ class Handler(_BaseHandler):
         start, end = 0, size - 1
         rng = self.headers.get("Range", "")
         status = 200
-        if rng.startswith("bytes="):
-            try:
-                part = rng[6:].split("-")
-                if part[0]:
-                    start = int(part[0])
-                if len(part) > 1 and part[1]:
-                    end = min(int(part[1]), size - 1)
+        if _RANGE_RE.match(rng):
+            part = rng[6:].split("-")
+            start = int(part[0])
+            if len(part) > 1 and part[1]:
+                end = min(int(part[1]), size - 1)
+            if start > end:
+                start, end = 0, size - 1
+            else:
                 status = 206
-            except Exception:
-                start, end, status = 0, size - 1, 200
         length = max(0, end - start + 1)
         self.send_response(status)
         self._hdr("Content-Type", content_type)
@@ -5431,8 +5434,9 @@ class Handler(_BaseHandler):
         try:
             self._do_post()
         except Exception as e:
+            print("POST internal error:", repr(e), file=sys.stderr)
             try:
-                self.send_json({"ok": False, "error": str(e)})
+                self.send_json({"ok": False, "error": "internal error"})
             except Exception:
                 pass
 

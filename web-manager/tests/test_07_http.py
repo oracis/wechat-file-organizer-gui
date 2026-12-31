@@ -183,6 +183,22 @@ class TestPreview(HttpCase):
         self.assertEqual(st, 200)
         self.assertEqual(body, b"0123456789")
 
+    def test_preview_negative_and_suffix_range_rejected(self):
+        """bytes=-5 这类负数/后缀范围一律回退 200 全量，绝不错误截取。"""
+        p = self.sb.mkfile("a.txt", b"0123456789", base=self.sb.dest)
+        st, _h, body = self.sb.http("/api/preview?path=" + p.replace("\\", "/"),
+                                    headers={"Range": "bytes=-5"})
+        self.assertEqual(st, 200)
+        self.assertEqual(body, b"0123456789")
+
+    def test_preview_range_beyond_and_reversed_falls_back(self):
+        p = self.sb.mkfile("a.txt", b"0123456789", base=self.sb.dest)
+        for rng in ("bytes=999-", "bytes=9-2", "bytes=20-30"):
+            st, _h, body = self.sb.http("/api/preview?path=" + p.replace("\\", "/"),
+                                        headers={"Range": rng})
+            self.assertEqual(st, 200, rng + " 超界/倒序应回退 200 全量")
+            self.assertEqual(body, b"0123456789")
+
     def test_preview_forbidden_outside_dest_and_sources(self):
         outside = self.sb.mkfile("secret.txt", b"SECRET", base=self.sb.tmp)
         st, data = self.sb.api("/api/preview?path=" + outside.replace("\\", "/"))

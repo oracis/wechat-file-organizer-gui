@@ -11,6 +11,10 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 安全加固 P2：脚本 JSON 转义、异常文案收敛与预览 Range 白名单（2026-12-31）
+
+- `wechat_manager.py`：新增 `_js_html()`，首页 `__DESTJS__` / `__BACKUPROOTJS__` / `__CSRFJS__` / `__LANGJS__` 与会话引导脚本统一转义 `</`（防脚本标签提前闭合的理论逃逸面）；`do_POST` 兜底异常不再把 `str(e)` 原样回给前端，改为通用 `"internal error"` 并留 stderr 日志；预览 Range 解析改为 `_RANGE_RE`（`^bytes=\d+-\d*$`）白名单，负数/后缀/倒序/超界一律回退 200 全量，删除 try/except 分支；顺带删除 `do_GET` 中 3 处冗余查询串重复解析。证据：主模块 249855 字符（余 145）。
+- 测试：新增 `test_45_security_hardening.py` 8 例（CSRF 常量时间、请求体上限、兜底文案、`_js_html` 转义与还原、首页接线、Range 正则与 HTTP 行为）；`test_07_http.py` 新增 3 例 Range 加固回归（负数/后缀、超界、倒序）。证据：专项与 preview 全部通过，全量见提交说明。
 ### 安全加固：CSRF 常量时间比较、请求体上限与封账守卫大小写归一（2026-12-31）
 
 - `wechat_manager.py`：`guard()` 的 CSRF 令牌比较由 `!=` 改为 `hmac.compare_digest`，与 ACCESS_TOKEN 口径一致；`body()` 请求体读取加 32MB 上限（`min(n, 1 << 25)`），防止超大 Content-Length 撑爆内存；顺带删除 `do_GET` 中 2 处冗余的查询串重复解析。证据：主模块 249964 字符，守住 250000 上限。
