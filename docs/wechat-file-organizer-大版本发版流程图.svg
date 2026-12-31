@@ -1,0 +1,51 @@
+<svg viewBox="0 0 680 600" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+  <title>大版本发版五步流程图</title>
+  <desc>改版本号、同步文档口径、跑全量回归、提交触发钩子自动打包、按核验结果分发或排查重跑。</desc>
+  <defs>
+    <marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .th{font:500 14px/1.4 -apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+    .ts{font:400 12px/1.5 -apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+    .arr{stroke:var(--fg,#8a8a8a);stroke-width:1.5px;fill:none;marker-end:url(#arrowhead)}
+  </style>
+  <g class="c-blue">
+    <rect x="170" y="40" width="340" height="56" rx="8" fill="var(--node-bg,#eef2f8)" stroke="var(--node-border,#7f9cc0)" stroke-width="0.5"/>
+    <text class="th" x="340" y="58" text-anchor="middle" dominant-baseline="central" fill="var(--node-text,#1c2a3a)">① 改 main.py 版本号</text>
+    <text class="ts" x="340" y="78" text-anchor="middle" dominant-baseline="central" fill="var(--node-text-sub,#4a6076)">APP_VERSION = "x.y.z" + 顶部版本条目</text>
+  </g>
+  <line class="arr" x1="340" y1="96" x2="340" y2="134"/>
+  <g class="c-blue">
+    <rect x="170" y="136" width="340" height="56" rx="8" fill="var(--node-bg,#eef2f8)" stroke="var(--node-border,#7f9cc0)" stroke-width="0.5"/>
+    <text class="th" x="340" y="154" text-anchor="middle" dominant-baseline="central" fill="var(--node-text,#1c2a3a)">② 同步文档口径</text>
+    <text class="ts" x="340" y="174" text-anchor="middle" dominant-baseline="central" fill="var(--node-text-sub,#4a6076)">CHANGELOG · README · PRD · SYSTEM_DESIGN</text>
+  </g>
+  <line class="arr" x1="340" y1="192" x2="340" y2="230"/>
+  <g class="c-blue">
+    <rect x="170" y="232" width="340" height="56" rx="8" fill="var(--node-bg,#eef2f8)" stroke="var(--node-border,#7f9cc0)" stroke-width="0.5"/>
+    <text class="th" x="340" y="250" text-anchor="middle" dominant-baseline="central" fill="var(--node-text,#1c2a3a)">③ 全量回归</text>
+    <text class="ts" x="340" y="270" text-anchor="middle" dominant-baseline="central" fill="var(--node-text-sub,#4a6076)">run_all.py · 0 失败 / 0 错误 / 0 跳过 才提交</text>
+  </g>
+  <line class="arr" x1="340" y1="288" x2="340" y2="326"/>
+  <g class="c-teal">
+    <rect x="170" y="328" width="340" height="56" rx="8" fill="var(--node-bg,#e8f4f2)" stroke="var(--node-border,#5a9e94)" stroke-width="0.5"/>
+    <text class="th" x="340" y="346" text-anchor="middle" dominant-baseline="central" fill="var(--node-text,#17332f)">④ git commit 提交</text>
+    <text class="ts" x="340" y="366" text-anchor="middle" dominant-baseline="central" fill="var(--node-text-sub,#3f6b64)">钩子自动：推送 · 打包 · 核验 · 带版本副本</text>
+  </g>
+  <line class="arr" x1="340" y1="384" x2="340" y2="422"/>
+  <rect x="170" y="424" width="340" height="56" rx="8" fill="var(--muted,#f2f2f2)" stroke="var(--border,#c9c9c9)" stroke-width="0.5"/>
+  <text class="th" x="340" y="442" text-anchor="middle" dominant-baseline="central" fill="var(--fg,#222)">⑤ 看提交输出</text>
+  <text class="ts" x="340" y="462" text-anchor="middle" dominant-baseline="central" fill="var(--fg-muted,#777)">核验是否 [OK]？</text>
+  <path class="arr" d="M340 480 V 500 H 195 V 518"/>
+  <path class="arr" d="M340 480 V 500 H 495 V 518"/>
+  <text class="ts" x="210" y="508" text-anchor="middle" fill="var(--ok,#2e7d32)">OK</text>
+  <text class="ts" x="470" y="508" text-anchor="middle" fill="var(--fail,#c62828)">FAIL</text>
+  <rect x="50" y="520" width="290" height="56" rx="8" fill="var(--ok-surface,#e6f2e7)" stroke="var(--border,#c9c9c9)" stroke-width="0.5"/>
+  <text class="th" x="195" y="538" text-anchor="middle" dominant-baseline="central" fill="var(--fg,#222)">分发</text>
+  <text class="ts" x="195" y="558" text-anchor="middle" dominant-baseline="central" fill="var(--fg-muted,#555)">dist/WeChatFileOrganizer-&lt;版本&gt;.exe</text>
+  <rect x="350" y="520" width="290" height="56" rx="8" fill="var(--fail-surface,#fbeaea)" stroke="var(--border,#c9c9c9)" stroke-width="0.5"/>
+  <text class="th" x="495" y="538" text-anchor="middle" dominant-baseline="central" fill="var(--fg,#222)">排查重跑</text>
+  <text class="ts" x="495" y="558" text-anchor="middle" dominant-baseline="central" fill="var(--fg-muted,#555)">查 /tmp/wfo_build.log · 修后 build.bat --nopause</text>
+</svg>
