@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.22.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单）。`dist/WeChatFileOrganizer.exe` 22,543,004 B（SHA-256 `3a94f40edb6a06390c3e368043fd8ea7bf884ffaa42ab712deee167ccc895d60`）已重新打包并完成隔离实机冒烟（GUI 窗口与 `--web-server` 双入口均正常，含新增 `POST /api/invoice/checklist`）；核验 CArchive 内嵌 `web-manager/` 全部 57 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.22.0`、`PYZ.pyz` 317 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper` 与 `source_dir`。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.22.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单）。`dist/WeChatFileOrganizer.exe` 22,544,885 B（SHA-256 `1fa59fbb0d68cff253e69ccf93a768e61e96ee4e76d7c5592a332598a386c7b0`）已重新打包并完成隔离实机冒烟（GUI 窗口与 `--web-server` 双入口均正常，含新增 `POST /api/invoice/checklist`）；核验 CArchive 内嵌 `web-manager/` 全部 57 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.22.0`、`PYZ.pyz` 317 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper` 与 `source_dir`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。
