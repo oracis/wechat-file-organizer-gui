@@ -7,7 +7,14 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
-## [未发布]
+## [1.23.0] - 2026-12-31
+
+### 重打包 v1.23.0：exe 纳入事项模板三刀、月度封账与 P1/P2/P3 三级安全加固（2026-12-31）
+
+- `main.py`：`APP_VERSION` 升至 1.23.0，顶部版本说明补 v1.23.0 条目（三刀 + 月度封账 + 三级加固 + 665 例测试口径）。
+- 重打包并核验：`dist/WeChatFileOrganizer.exe` 22,643,065 B（SHA-256 `03411963f5873a9df3362a4aad8c690d7757e29f43c6eaaec5c100fc357b5314`）；CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 与仓库逐字节一致；主脚本字节码含 `1.23.0`；`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close`、`reimburse_templates`；`--web-server` 冒烟通过（回环 8765 正常启动，未授权请求统一 401）。
+- `README.md`：测试例数 653 → 665，macOS pkg 示例版本号对齐 1.23.0；`docs/PRD.md`、`docs/SYSTEM_DESIGN.md`：代码基线、测试口径（665 例 / 164.0s / 46 个测试文件）、main.py 行数与 exe 证据同步。
+
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 

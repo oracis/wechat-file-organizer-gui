@@ -48,6 +48,12 @@
            按事项勾选、一键导出 A4 打印 HTML/CSV 报销清单与直接从检索结果打包报销），
            GUI 新增 source_dir.py 自动探测其他固定盘并记住上次手动选过的目录；
            622 例全量测试通过，APP_VERSION 升至 1.22.0。
+- v1.23.0：随包 Web 管理器同步事项模板三刀（报销事项口径存取/命中计算/套用预览、
+           套用结果页校验条与例外放行留痕、导出注入提交口径与输出偏好）与月度封账
+           （月度盘点、一键封账、解封留痕、封账守卫与 A4 月结汇总导出），并纳入
+           P1/P2/P3 三级安全加固（CSRF 常量时间比较、请求体 32MB 上限、封账守卫
+           大小写归一、内嵌脚本 JSON 转义、POST 兜底文案收敛、预览 Range 白名单、
+           危险确认令牌总量上限 64）；665 例全量测试通过，APP_VERSION 升至 1.23.0。
 """
 import os
 import re
@@ -79,7 +85,7 @@ import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.22.0"
+APP_VERSION = "1.23.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
