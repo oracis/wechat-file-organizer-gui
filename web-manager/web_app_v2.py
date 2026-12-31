@@ -1011,6 +1011,7 @@ _JS_V2_P9 = (
     'loadVault();\n'
     'loadInvoices();\n'
     'initTemplates();\n'
+    'initClose();\n'
     "document.getElementById('bakdest').textContent=BACKUPROOT;\n"
     '// 支持 #a~#h 直接打开对应标签页\n'
     "(function(){var h=location.hash.replace('#','');if(h){var t=document.querySelector('.tab[data-t='+h+']');if(t)"
@@ -1174,8 +1175,80 @@ _JS_V2_P10 = (
     "}\n"
 )
 
+_JS_V2_P11 = (
+    '// ---- 月度封账（月度盘点、封账冻结、解封留痕）----\n'
+    'var MCINV=null,MCLIST=[];\n'
+    'function mcRenderInv(){\n'
+    "  var g=function(id){return document.getElementById(id)};\n"
+    '  var r=MCINV,st=g("mcstate");\n'
+    "  if(!r){st.textContent='';g('mcinvbox').innerHTML='';return}\n"
+    "  st.textContent=r.sealed?T('v2.mc_state_sealed',{at:r.closing.sealed_at,n:r.closing.seal_count}):T('v2.mc_state_open');\n"
+    '  var bits=[];\n'
+    "  if(r.count)bits.push(T('v2.mc_stat',{n:r.count,m:invMoney(r.amount),p:r.pending_count,d:r.duplicate_count,r:r.review_count}));\n"
+    "  if(r.pack_count)bits.push(T('v2.mc_pack_count',{n:r.pack_count}));\n"
+    "  (r.template_checks||[]).forEach(function(t){var miss=(t.missing||[]).map(function(m){return m.label+' '+m.have+'/'+m.need}).join('、');if(miss)bits.push(T('v2.mc_tpl_missing',{name:t.name,list:miss}))});\n"
+    "  (r.warnings||[]).forEach(function(w){bits.push(w)});\n"
+    "  g('mcinvbox').innerHTML=bits.length?'<div class=\"card\"><div class=\"s\">'+bits.map(esc).join('<br>')+'</div></div>':'';\n"
+    "}\n"
+    'function mcRenderList(){\n'
+    "  var tb=document.getElementById('mctb');\n"
+    '  tb.innerHTML=MCLIST.map(function(c){\n'
+    "    var note=c.note||'';if(c.forced)note=(note?note+' · ':'')+T('v2.mc_force');\n"
+    "    var act='<button data-mcunseal=\"'+esc(c.month)+'\">'+esc(T('v2.mc_unseal'))+'</button> '+\n"
+    "      '<button data-mcreport=\"'+esc(c.month)+'\">'+esc(T('v2.mc_report'))+'</button>';\n"
+    "    return '<tr><td class=\"name\">'+esc(c.month)+'</td><td>'+esc(c.sealed_at)+'</td><td>'+\n"
+    "      esc(c.count+' / '+invMoney(c.amount))+'</td><td>'+esc(note)+'</td><td>'+act+'</td></tr>';\n"
+    "  }).join('');\n"
+    "  document.getElementById('mcempty').style.display=MCLIST.length?'none':'';\n"
+    "}\n"
+    'function loadClose(month){\n'
+    "  api('/api/monthly/close?month='+encodeURIComponent(month||''),function(d){\n"
+    "    if(!d||!d.ok){toast((d&&d.error)||T('web.err_fail'));return}\n"
+    '    MCINV=month?d:null;MCLIST=d.closings||[];\n'
+    '    mcRenderInv();mcRenderList();\n'
+    '  });\n'
+    "}\n"
+    'function mcPick(){var m=document.getElementById("mcmonth").value.trim();\n'
+    "  if(!/^\\d{4}-\\d{2}$/.test(m)){toast(T('v2.mc_month'));return null}return m}\n"
+    'function initClose(){\n'
+    "  var g=function(id){return document.getElementById(id)};\n"
+    "  g('mcinv').onclick=function(){var m=mcPick();if(m)loadClose(m)};\n"
+    "  g('mcseal').onclick=function(){\n"
+    '    var m=mcPick();if(!m)return;\n'
+    "    if(!confirm(T('v2.mc_seal_confirm',{month:m})))return;\n"
+    "    post('/api/monthly/close/seal',{month:m,force:g('mcforce').checked,note:g('mcnote').value.trim()},function(d){\n"
+    "      if(!d||!d.ok){toast(((d&&d.error)||T('web.err_fail'))+(d&&d.warning_code==='unsettled'?' '+T('v2.mc_force'):''));return}\n"
+    "      g('mcnote').value='';toast(T('v2.mc_sealed',{month:m}));loadClose(m);\n"
+    '    });\n'
+    '  };\n'
+    'function mcReport(m,fmt){\n'
+    "    post('/api/monthly/close/report',{month:m,format:fmt},function(d){\n"
+    "      if(!d||!d.ok){toast((d&&d.error)||T('web.err_fail'));return}\n"
+    "      var a=document.createElement('a');\n"
+    "      a.href=URL.createObjectURL(new Blob([d.content],{type:d.content_type}));\n"
+    "      a.download=d.filename;document.body.appendChild(a);a.click();a.remove();\n"
+    "      toast(T('v2.mc_report_done'));\n"
+    '    });\n'
+    '  }\n'
+    "  g('mcreport').onclick=function(){var m=mcPick();if(m)mcReport(m,'html')};\n"
+    "  g('mctb').onclick=function(e){\n"
+    "    var b=e.target.closest('button');if(!b)return;\n"
+    "    if(b.dataset.mcreport){mcReport(b.dataset.mcreport,'csv');return}\n"
+    "    var m=b.dataset.mcunseal;if(!m)return;\n"
+    "    var reason=prompt(T('v2.mc_unreason_ph'),'');\n"
+    "    if(reason===null)return;\n"
+    "    if(!reason.trim()){toast(T('v2.mc_reason_need'));return}\n"
+    "    post('/api/monthly/close/unseal',{month:m,reason:reason.trim()},function(d){\n"
+    "      if(!d||!d.ok){toast((d&&d.error)||T('web.err_fail'));return}\n"
+    "      toast(T('v2.mc_unsealed',{month:m}));loadClose(g('mcmonth').value.trim());\n"
+    '    });\n'
+    '  };\n'
+    "  loadClose('');\n"
+    "}\n"
+)
+
 JS_V2 = (
-    _JS_V2_P1 + _JS_V2_P2 + _JS_V2_P3 + _JS_V2_P4 + _JS_V2_P5 + _JS_V2_P6 + _JS_V2_P7 + _JS_V2_P8 + _JS_V2_P9 + _JS_V2_P10
+    _JS_V2_P1 + _JS_V2_P2 + _JS_V2_P3 + _JS_V2_P4 + _JS_V2_P5 + _JS_V2_P6 + _JS_V2_P7 + _JS_V2_P8 + _JS_V2_P9 + _JS_V2_P10 + _JS_V2_P11
 )
 
 # 可见隐私披露：交互事件不做静默上报

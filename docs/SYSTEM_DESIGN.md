@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-31 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.22.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆与事项模板第一、二、三刀未发布增强（640 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.22.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀与月度封账未发布增强（653 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -58,7 +58,8 @@ flowchart TB
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
 | `web-manager/wechat_manager.py` | 5,916 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束 |
-| `web-manager/reimburse_templates.py` | 488 行 | 事项模板口径定义、原子存取、命中计算、校验条与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
+| `web-manager/reimburse_templates.py` | 847 行 | 事项模板口径定义、原子存取、命中计算、校验条、例外留痕、提交口径注入与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
+| `web-manager/monthly_close.py` | 646 行 | 月度封账：月度盘点、封账快照与指纹、解封留痕、封账守卫、A4 汇总 / CSV 与 `CLOSE_STRINGS` 词条 | 纯标准库、双端逐字节一致；只写精确状态文件，不触碰微信源目录与授权归档根 |
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
 | `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
 | `web-manager/invoice.py` | 764 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容 |
@@ -114,9 +115,9 @@ flowchart TB
 - `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv`、`报销事项汇总打印页.html`、`报销对账表.xlsx` 以内存条目打入 ZIP（可选 AES-256，缺 `pyzipper` 拒绝明文降级）。
 - 交付包纯计算层在 `invoice.py`：`reimburse_groups()` 按「打包统一 `event` > 单据显式 `group` > 月份·往来方」分组，附单按「显式 `attach_to` > 同事项非发票单据随附」关联，附单金额不重复计入事项合计；`to_print_html()` 生成单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本，浏览器打印即 PDF）；`to_xlsx()` 用 `zipfile` + OOXML 写 4 Sheet 对账表（文本一律 `inlineStr` + 公式注入转义、金额列数值、首行冻结），零第三方依赖、不落临时文件。
 
-### 3.3.1 事项模板（第一、二、三刀已实现，月度封账待实现）
+### 3.3.1 事项模板（第一、二、三刀已实现）
 
-> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 640 例验收；月度封账仍为设计留档。产品口径见 `docs/PRD.md` §9。
+> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 653 例验收；月度封账见 §3.3.2。产品口径见 `docs/PRD.md` §9。
 
 - **数据边界**：模板口径定义存于 `TPL_PATH = ~/.wechat_file_organizer/reimburse_templates.json`，例外放行留痕存于同目录 `EXC_PATH = reimburse_exceptions.json`（由 `exc_path_of(TPL_PATH)` 派生）；两者均用独立 `*_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），纳入 `tests/sandbox.py` 重定向与 `test_00_isolation.py` 隔离快照；不改动 `invoices.json` 单据结构，不扩大授权根集合。
 - **API 路由**：`wechat_manager.Handler` 在 `guard()` / `guard(need_token=True)` 之后以 `path.startswith("/api/reimburse/templates")` 统一派发给 `reimburse_templates.api_dispatch()`，白名单 `ROUTES` 含 7 条：`GET /api/reimburse/templates`（列表 + 汇总）、`GET /api/reimburse/templates/preview?id=`（单模板命中预览 + 校验条 + 例外留痕）、`GET /api/reimburse/templates/exceptions`（例外留痕列表）、`POST /api/reimburse/templates/save` / `delete` / `toggle` / `exception`（例外登记）。前端 `web_app_v2.py` 第 10 段（`_JS_V2_P10`）实现列表、编辑器字段回填、启停/复制/删除、套用后填入现有 `CSEL` 勾选集与校验条 / 例外放行交互；`TPL_STRINGS` 由 `V2_STRINGS.update()` 合并，避免主模块触及 250000 字符上限。
@@ -126,7 +127,19 @@ flowchart TB
 - **提交口径与输出偏好（第三刀）**：`reimburse_templates.submission_of()` 以模板 `name` / `buyer` / `project` / `note_tpl` / `title_tpl` / `output` / `attach_mode` 渲染提交口径，占位符白名单 `{月份}` `{份数}` `{金额}` `{事项}` `{抬头}` `{费用归属}` 及英文别名 `{month}` `{count}` `{amount}` `{event}` `{buyer}` `{project}`；`api_preview()` 在套用预览中返回 `submission` 供前端预填打包弹窗。`invoice_pack()` 与 `reimburse_checklist()` 仅接收 `template_id`，由 `submission_from_id()` 从 `TPL_PATH` 重算口径（不信任前端任意字段），沿用原归档根、受保护微信源与 `_guard_input` 安全门；`attach_mode=manual` 经 `reimburse_groups(attach_mode="manual")` 仅保留显式 `attach_to` 附单。口径写入 A4 打印页「提交口径」区块、对账表新增「提交口径」Sheet、包内 `提交口径.txt`，并记入分享历史与报告的 `template` 字段供月度封账汇总；模板设 `output.encrypt=True` 而密码不足 6 位时返回 `warning_code="encrypt_pref"` 拒绝明文降级，不回写历史单据。
 - **交互状态机**：模板列表（新建 / 从当前勾选创建、套用 / 编辑 / 复制 / 停用 / 删除）→ 编辑器（表单 + 实时命中预览）→ 套用结果页（复用检索即报销勾选表 + 模板校验条 + 例外放行 + 一键清单 / 报销包 / 标记已提交）。停用、删除或改口径只影响后续套用，历史交付不可变。
 - **内置示例**：可预置「差旅报销 / 项目采购 / 月度办公」三个轻量模板，默认停用或仅带筛选口径、不带必备清单；不替用户预设业务归属。
-- **落地顺序**：① **已实现** 模板存取 + 命中计算 + 套用预览（`reimburse_templates.py`、5 个 API、前端模板区、`test_43_reimburse_templates.py` 7 例）；② **已实现** 套用结果页校验条（缺件 / 重复 / 需核对 / 口径过宽）与例外放行登记及随交付留痕（7 条统一 API、清单与报销包说明区块、`test_43_reimburse_templates.py` 扩至 12 例）；③ **已实现** 导出时注入提交口径与输出偏好、加密偏好守卫与随包留痕（`test_43_reimburse_templates.py` 扩至 18 例）；④ 待实现 月度封账与解封留痕。
+- **落地顺序**：① **已实现** 模板存取 + 命中计算 + 套用预览（`reimburse_templates.py`、5 个 API、前端模板区、`test_43_reimburse_templates.py` 7 例）；② **已实现** 套用结果页校验条（缺件 / 重复 / 需核对 / 口径过宽）与例外放行登记及随交付留痕（7 条统一 API、清单与报销包说明区块、`test_43_reimburse_templates.py` 扩至 12 例）；③ **已实现** 导出时注入提交口径与输出偏好、加密偏好守卫与随包留痕（`test_43_reimburse_templates.py` 扩至 18 例）；④ 已实现 月度封账与解封留痕（见 §3.3.2）。
+
+### 3.3.2 月度封账（已实现）
+
+> **状态**：与事项模板三刀同期实现，纳入 653 例验收。产品口径见 `docs/PRD.md` §9.7。
+
+- **数据边界**：封账记录存于 `close_path_of(TPL_PATH)` 派生的 `monthly_closings.json`（与模板清单同目录，随沙箱 `TPL_PATH` 自动重定向），结构为 `{version: 1, closings: {月份: 封账记录}, history: [seal/unseal 留痕]}`；`CLOSE_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），损坏或版本不符 fail-safe 回退空账；只写该精确状态文件，绝不改写 `invoices.json` 单据业务归属。
+- **月度盘点**：`monthly_inventory()` 以 `invoice.ledger()` 输出为输入，统计当月份数、主单据金额（重复单不计金额）、待办 / 疑似重复 / 需人工核对 / 例外留痕份数与报销包交付记录（复用 `_share_history_load()` 中 `kind=reimbursement` 条目），并逐个复跑启用中的事项模板口径校验；待办未结清列为阻断项（`blockers`），重复 / 需核对 / 缺件 / 无交付记录列为提示（`warnings`），输出稳定指纹（对当月单据业务身份做 SHA-256）。
+- **一键封账**：`seal_month()` 把盘点结果固化为快照（单据清单、金额口径、模板校验、交付记录、阻断与提示项）写入 `closings[月份]`，记 `sealed_at` / `note` / `forced` / `seal_count` / `sha256`；带未结项封账须显式 `force=True` 并留 `forced` 标记；同一月重复封账先解封，重封 `seal_count` 递增。
+- **解封留痕**：`unseal_month()` 原因必填，事件记录原封账时间、指纹与封账次数后永久写入 `history`；解封后可追加单据再重新封账。
+- **API 路由**：`wechat_manager.Handler` 在 `guard()` / `guard(need_token=True)` 之后以 `path.startswith("/api/monthly/close")` 统一派发给 `monthly_close.api_dispatch()`，白名单 `ROUTES` 含 4 条：`GET /api/monthly/close?month=`（盘点 + 封账列表）、`POST /api/monthly/close/seal`（封账，未结项返回 `warning_code="unsettled"`）、`POST /api/monthly/close/unseal`（解封留痕）、`POST /api/monthly/close/report`（月结 A4 HTML / 单据 CSV，内存生成随 JSON 返回，前端 Blob 落盘，不落临时文件）。
+- **封账守卫**：`check_closed()` / `export_guard()` / `invoice_route_guard()` 统一拦截 `/api/invoice/status`（状态变更）、`/api/invoice/pack`（报销包）与 `/api/invoice/checklist`（一键清单）中落在已封账月份的路径，按月导出已封账月份同样拒绝；`reimburse_templates.match_candidates()` 接受 `closed_months` 参数，模板命中与预览排除已封账月份。
+- **前端**：`web_ui.py` 报销页新增「月度封账」区（月份输入、盘点、导出汇总、带未结项封账确认、封账备注、一键封账与已封账月份列表）；`web_app_v2.py` 第 11 段（`_JS_V2_P11`）实现盘点渲染、封账列表、解封（`prompt` 填原因）与 Blob 下载；`CLOSE_STRINGS` 由 `V2_STRINGS.update()` 合并，主模块保持 249970 字符（250000 上限内）。
 
 ### 3.4 可携带归档与完整性校验（P1-3）
 
@@ -215,6 +228,7 @@ flowchart TB
 | `portable_imports.json` | JSON | P1-3 用户显式导入并校验通过的精确归档目录（只读校验，不纳入全局授权根） | `PORTABLE_IMPORTS_LOCK`，`tmp` + `os.replace` 原子写 |
 | `reimburse_templates.json`（`TPL_PATH`） | JSON | §3.3.1 事项模板口径定义，不改单据结构、不扩大授权根 | `TEMPLATES_LOCK`，`tmp` + `os.replace` 原子写，纳入沙箱重定向 |
 | `reimburse_exceptions.json`（`EXC_PATH`） | JSON | §3.3.1 例外放行留痕（模板、缺件、原因、时间、涉及路径），随清单/报销包输出、不改写单据状态 | `EXC_LOCK`，`tmp` + `os.replace` 原子写，纳入沙箱重定向 |
+| `monthly_closings.json`（由 `close_path_of(TPL_PATH)` 派生） | JSON | §3.3.2 月度封账记录（封账快照、指纹、备注、`forced` 与 `seal_count`）与 seal/unseal 审计留痕，不改写单据状态 | `CLOSE_LOCK`，`tmp` + `os.replace` 原子写，随 `TPL_PATH` 沙箱重定向 |
 | `archive_log.jsonl` / `events.jsonl` | JSONL | 归档/撤销来源链、可见埋点事件 | `ARCHIVE_LOG_LOCK` / `EVENTS_LOCK` |
 | `content_index.json` | JSON | 全文检索索引 | `INDEX_FILE_LOCK` |
 | `~/.wechat_file_organizer_cursor.json` | JSON（精确单文件） | CLI 可选增量游标 `(路径, mtime_ns, size, sha256)`，仅 `--apply` 后写、损坏回退全量 | `tmp` + `os.replace` 原子写，不扩大目录授权根 |
@@ -258,8 +272,9 @@ flowchart TB
 | 检索即报销 | `test_41_search_to_reimburse.py` | 台账关联与事项金额、勾选元数据、清单 HTML/CSV 与附单金额不重复计入、安全门、HTTP 检索→打包与附件下载 |
 | GUI 源目录探测与记忆 | `test_42_gui_source_memory.py` | 记忆读写与保留其他配置、目录失效/配置损坏 fail-safe、探测优先级、其他固定盘候选、Documents 特征回退、`main.py` 接线静态断言 |
 | 事项模板第一、二、三刀 | `test_43_reimburse_templates.py` | 默认模板与字段白名单清洗、原子写与损坏回退、CRUD、命中 AND 过滤与固定排除、口径过宽与必备单据/重复/需核对校验、套用预览与汇总、例外放行登记原子写与路径归属安全门、HTML 注入转义、清单与报销包随交付留痕、提交口径占位符与输出偏好注入、manual 附单模式、encrypt 偏好拒绝明文降级与路径/模板安全门、HTTP 全链路与授权门顺序、前端校验条/提交口径绑定与词条、静态安全 |
+| 月度封账 | `test_44_monthly_close.py` | 盘点统计与主单据金额口径、阻断与提示项、封账/解封/重封计数与留痕、损坏回退与原子写、已封账月份排除模板命中、状态变更/报销包/一键清单守卫、按月导出守卫、封账不改写 invoices.json、A4 汇总转义与无外链、CSV、HTTP 全链路与授权门顺序、前端绑定与词条、静态安全 |
 
-**当前基线（2026-12-31 实测）**：`Ran 640 tests in 149.432s — OK`，通过 640 / 失败 0 / 错误 0 / 跳过 0（总耗时 150.6s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：通过 653 / 失败 0 / 错误 0 / 跳过 0（175.5s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py
@@ -276,4 +291,4 @@ cd web-manager && python tests/run_all.py
 | macOS 签名与实机验收 | 按同一口径**不实施** Apple 签名与公证，也不实施 `docs/macos-port-plan.md` §8 八项实机验收 |
 | Linux 支持 | 仅 CLI 部分能力；删除原文件不做静默永久删除降级 |
 | 非监听架构 | 无后台常驻监听、无定时自动扫描；每次整理由用户或调用方显式触发 |
-| 事项模板与月度封账 | 第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条与例外放行留痕）与第三刀（导出注入提交口径与输出偏好）已实现；月度封账**待实现**；模板只给建议与校验、不自动决定业务归属，封账留痕且可解封追加 |
+| 事项模板与月度封账 | 均已实现；模板只给建议与校验、不自动决定业务归属，封账留痕且可解封追加；封账只写 `monthly_closings.json` 精确状态文件，不改写单据业务归属 |

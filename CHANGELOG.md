@@ -11,6 +11,13 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 月度封账：月度盘点、结清冻结、解封留痕与封账守卫（2026-12-31）
+
+- 新增 `web-manager/monthly_close.py`（646 行，纯标准库、双端逐字节一致）：`monthly_inventory()` 月度盘点（份数、主单据金额、待办/疑似重复/需人工核对、例外留痕、报销包交付记录与逐模板口径复跑，阻断项与提示项分离）；`seal_month()` 一键封账（快照 + SHA-256 指纹 + 备注 + `forced`/`seal_count`，带未结项须显式确认）；`unseal_month()` 解封留痕（原因必填，记录原封账时间、指纹与次数）；`closing_html()` / `closing_csv()` 生成单文件 A4 月结汇总页与单据清单 CSV（全转义、无外链、内存生成不落临时文件）。
+- `wechat_manager.py` 接入 4 条 `/api/monthly/close*` 路由（均在授权与 CSRF 守卫之后），并经 `invoice_route_guard()` 统一拦截 `/api/invoice/status`、`/api/invoice/pack`、`/api/invoice/checklist` 中落在已封账月份的路径与按月导出已封账月份；`reimburse_templates.match_candidates()` 支持 `closed_months`，模板命中与预览排除已封账月份。封账只写 `monthly_closings.json` 精确状态文件，绝不改写 `invoices.json` 单据业务归属。
+- 前端报销页新增「月度封账」区（月份盘点、一键封账、解封填原因、汇总导出）；`web_app_v2.py` 新增 `_JS_V2_P11`，`JS_V2_SHA256` 更新为 `42ebecc5...`。
+- 理由与证据：事项模板管「怎么归类与校验」，月度封账管「哪个月已经结清」，补齐每月报销闭环的最后一步；封账留痕且可解封追加，不改单据状态、不扩大授权根。新增 `web-manager/tests/test_44_monthly_close.py` 13 例，`test_08_frontend.py` 路由提取纳入 `monthly_close.py`；全量 **653 例通过，0 失败 / 0 错误 / 0 跳过**（175.5s），12 个共享模块双端逐字节一致。
+
 ### 事项模板第三刀：导出注入提交口径与输出偏好（2026-12-31）
 - `reimburse_templates.py` 新增 `render_placeholders()`（中英占位符白名单）、`submission_of()` / `submission_from_id()` / `submission_text()` / `encrypt_pref_error()`，并在 `api_preview()` 返回 `submission`；`TPL_STRINGS` 增第三刀双语词条，同时托管主模块 6 条长说明词条以守住 `test_19` 的 250000 字符上限（迁移后内容不变，主模块余量 657 字符）。
 - `invoice.py` 的 `reimburse_groups()` 支持 `attach_mode="manual"`（仅保留显式 `attach_to` 附单），`to_print_html()` 与 `to_xlsx()` 支持可选 `submission`（打印页「提交口径」区块、对账表新增「提交口径」Sheet，全量 HTML/XML 与公式注入转义）；`wechat_manager.py` 的 `invoice_pack()` 与 `reimburse_checklist()` 接收可选 `template_id`，由模板重算口径后注入包内 `提交口径.txt`、打印页与对账表，并在分享历史与报告中记 `template` 字段供月度封账汇总；模板设加密偏好而密码不足 6 位时返回 `warning_code="encrypt_pref"` 拒绝明文降级。

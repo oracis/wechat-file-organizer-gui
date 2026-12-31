@@ -372,8 +372,12 @@ def _filters_active(tpl):
                 or (tpl.get("months") not in ("", MONTH_CURRENT)))
 
 
-def match_candidates(records, tpl, month_now=None):
-    """按模板口径筛出建议候选，返回 (candidates, meta)。纯计算、不猜测归属。"""
+def match_candidates(records, tpl, month_now=None, closed_months=None):
+    """按模板口径筛出建议候选，返回 (candidates, meta)。纯计算、不猜测归属。
+
+    closed_months 为已封账月份集合（默认 None 不排除任何月份）；命中已封账月份
+    的单据不进入候选，仅计入 meta["closed_excluded"]，追加须先解封。
+    """
     led = invoice.ledger(records)
     active = [x for x in led["items"]
               if not x["undone"] and x["status"] not in EXCLUDED_STATUSES]
@@ -383,9 +387,13 @@ def match_candidates(records, tpl, month_now=None):
     sellers = [s.lower() for s in (tpl.get("sellers") or [])]
     doc_types = set(tpl.get("doc_types") or [])
     amin, amax = tpl.get("amount_min"), tpl.get("amount_max")
-    out, dup_count = [], 0
+    closed_set = set(closed_months or [])
+    out, dup_count, closed_excluded = [], 0, 0
     for x in active:
         if target_month and x.get("month") != target_month:
+            continue
+        if x.get("month") in closed_set:
+            closed_excluded += 1
             continue
         if doc_types and x.get("doc_type") not in doc_types:
             continue
@@ -410,6 +418,7 @@ def match_candidates(records, tpl, month_now=None):
         "too_wide": (not _filters_active(tpl)) and len(out) > WIDE_HIT_LIMIT,
         "duplicate_count": dup_count,
         "review_count": sum(1 for x in out if x.get("needs_review")),
+        "closed_excluded": closed_excluded,
     }
 
 
@@ -457,7 +466,8 @@ def _brief(rec):
     }
 
 
-def preview_template(templates, tid, records, month_now=None, exceptions=None):
+def preview_template(templates, tid, records, month_now=None, exceptions=None,
+                     closed_months=None):
     """生成单模板套用预览（命中候选 + 校验条 + 例外留痕 + 合计）。"""
     tpl = None
     for x in templates:
@@ -466,7 +476,8 @@ def preview_template(templates, tid, records, month_now=None, exceptions=None):
             break
     if tpl is None:
         return {"ok": False, "error": "未找到该模板"}
-    cands, meta = match_candidates(records, tpl, month_now=month_now)
+    cands, meta = match_candidates(records, tpl, month_now=month_now,
+                                   closed_months=closed_months)
     check = template_check(tpl, cands, meta)
     paths = {x.get("path") for x in cands}
     excs = matching_exceptions(exceptions or [], paths)
@@ -480,15 +491,17 @@ def preview_template(templates, tid, records, month_now=None, exceptions=None):
         "check": check,
         "exceptions": excs,
         "too_wide": meta["too_wide"],
+        "closed_excluded": meta.get("closed_excluded", 0),
         "month_now": meta["month_now"],
     }
 
 
-def template_summaries(templates, records, month_now=None):
+def template_summaries(templates, records, month_now=None, closed_months=None):
     """模板列表视图：每项带本月命中数、主单据合计、缺件与口径过宽提示。"""
     out = []
     for tpl in templates:
-        cands, meta = match_candidates(records, tpl, month_now=month_now)
+        cands, meta = match_candidates(records, tpl, month_now=month_now,
+                                       closed_months=closed_months)
         check = template_check(tpl, cands, meta)
         out.append({
             "id": tpl.get("id"), "name": tpl.get("name"),
@@ -497,16 +510,18 @@ def template_summaries(templates, records, month_now=None):
             "total_amount": round(sum(invoice._amount_of(x) for x in cands), 2),
             "missing": check["missing"],
             "too_wide": meta["too_wide"],
+            "closed_excluded": meta.get("closed_excluded", 0),
             "updated_at": tpl.get("updated_at", ""),
         })
     return out
 
 
-def api_list(path, records):
+def api_list(path, records, closed_months=None):
     """模板列表视图（供 Web 路由调用）。"""
     tpls = load_templates(path)
     return {"ok": True, "templates": tpls,
-            "summaries": template_summaries(tpls, records)}
+            "summaries": template_summaries(tpls, records,
+                                            closed_months=closed_months)}
 
 
 def api_preview(tid, path, records):
@@ -628,14 +643,15 @@ def normalize_exception(raw, allowed_paths=None, template=None):
     }, None
 
 
-def add_exception(raw, path, templates, records, month_now=None):
+def add_exception(raw, path, templates, records, month_now=None, closed_months=None):
     """登记例外放行：原因必填、路径须属于当前模板命中候选，返回 (items, exc, err)。"""
     with EXC_LOCK:
         tid = str((raw or {}).get("template_id") or "") if isinstance(raw, dict) else ""
         tpl = next((x for x in templates if x.get("id") == tid), None)
         if tpl is None:
             return load_exceptions(path), None, "未找到该模板"
-        cands, _ = match_candidates(records, tpl, month_now=month_now)
+        cands, _ = match_candidates(records, tpl, month_now=month_now,
+                                    closed_months=closed_months)
         allowed = {x.get("path") for x in cands}
         exc, err = normalize_exception(raw, allowed_paths=allowed, template=tpl)
         if err:
@@ -702,18 +718,20 @@ def exception_html(excs):
     return "\n".join(parts)
 
 
-def api_preview(tid, path, records, exc_path=None):
+def api_preview(tid, path, records, exc_path=None, closed_months=None):
     """单模板套用预览（供 Web 路由调用）。"""
     excs = load_exceptions(exc_path) if exc_path else []
-    d = preview_template(load_templates(path), tid, records, exceptions=excs)
+    d = preview_template(load_templates(path), tid, records, exceptions=excs,
+                         closed_months=closed_months)
     if d.get("ok"):
         d["submission"] = submission_of(d["template"], records)
     return d
 
 
-def api_exception(data, tpl_path, exc_path, records):
+def api_exception(data, tpl_path, exc_path, records, closed_months=None):
     """登记例外放行（供 Web 路由调用）。"""
-    items, exc, err = add_exception(data, exc_path, load_templates(tpl_path), records)
+    items, exc, err = add_exception(data, exc_path, load_templates(tpl_path),
+                                    records, closed_months=closed_months)
     return {"ok": not err, "error": err, "exception": exc,
             "exceptions": items if not err else None}
 
@@ -729,18 +747,28 @@ ROUTES = (
 )
 
 
+def _closed_months_of(tpl_path):
+    """延迟读取已封账月份集合（避免 monthly_close 与模板模块的循环导入）。"""
+    try:
+        import monthly_close
+        return monthly_close.load_closed_months(tpl_path)
+    except Exception:
+        return set()
+
+
 def api_dispatch(method, path, params, tpl_path, exc_path, records_fn):
     """事项模板与例外放行统一路由派发（供 wechat_manager.Handler 调用）。"""
     if path not in ROUTES:
         return {"ok": False, "error": "未知接口"}
     if path == "/api/reimburse/templates/exceptions":
         return {"ok": True, "exceptions": load_exceptions(exc_path)}
+    closed = _closed_months_of(tpl_path)
     if method == "GET":
         if path == "/api/reimburse/templates":
-            return api_list(tpl_path, records_fn())
+            return api_list(tpl_path, records_fn(), closed_months=closed)
         if path == "/api/reimburse/templates/preview":
             return api_preview((params.get("id") or [""])[0], tpl_path,
-                               records_fn(), exc_path)
+                               records_fn(), exc_path, closed_months=closed)
     else:
         if path == "/api/reimburse/templates/save":
             return api_save(params, tpl_path, tid=str(params.get("id") or "") or None)
@@ -749,7 +777,8 @@ def api_dispatch(method, path, params, tpl_path, exc_path, records_fn):
         if path == "/api/reimburse/templates/toggle":
             return api_toggle(str(params.get("id") or ""), bool(params.get("enabled")), tpl_path)
         if path == "/api/reimburse/templates/exception":
-            return api_exception(params, tpl_path, exc_path, records_fn())
+            return api_exception(params, tpl_path, exc_path, records_fn(),
+                                 closed_months=closed)
     return {"ok": False, "error": "未知接口"}
 
 

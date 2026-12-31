@@ -41,6 +41,7 @@ import share  # v2.8 打包分享：标准库 zipfile，可选 pyzipper AES 增�
 import alias  # v2.12 联系人/项目别名映射与可解释归属线索（纯标准库）
 import pathguard  # v2.12.1 实现级路径边界守卫（纯标准库）
 import reimburse_templates
+import monthly_close  # 月度封账（纯标准库）
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -5093,6 +5094,7 @@ V2_STRINGS = {
     "v2.clue_ev_unknown": {"zh": "无来源线索（不读取微信加密数据库）", "en": "No source clue (encrypted WeChat database is never read)"},
 }
 V2_STRINGS.update(reimburse_templates.TPL_STRINGS)
+V2_STRINGS.update(monthly_close.CLOSE_STRINGS)
 
 
 def _v2t(key, **kwargs):
@@ -5348,6 +5350,8 @@ class Handler(_BaseHandler):
         if path.startswith("/api/reimburse/templates"):
             return self.send_json(reimburse_templates.api_dispatch(
                 "GET", path, qs, TPL_PATH, EXC_PATH, load_invoices))
+        if path.startswith("/api/monthly/close"):
+            return self.send_json(monthly_close.api_dispatch("GET", path, qs, TPL_PATH, load_invoices, _share_history_load))
         if path == "/api/rules/list":
             return self.send_json({"items": rules_list(), "dest": dest_dir()})
         if path == "/api/rules/preview":
@@ -5783,6 +5787,10 @@ class Handler(_BaseHandler):
             with INVOICE_LOCK:
                 ok = save_invoices([])
             return self.send_json({"ok": ok})
+        if path in monthly_close.GUARD_PATHS:
+            g = monthly_close.invoice_route_guard(path, data, TPL_PATH, load_invoices)
+            if g:
+                return self.send_json(g)
         if path == "/api/invoice/status":
             kw = {}
             if "group" in data:
@@ -5822,6 +5830,8 @@ class Handler(_BaseHandler):
         if path.startswith("/api/reimburse/templates/"):
             return self.send_json(reimburse_templates.api_dispatch(
                 "POST", path, data, TPL_PATH, EXC_PATH, load_invoices))
+        if path.startswith("/api/monthly/close"):
+            return self.send_json(monthly_close.api_dispatch("POST", path, data, TPL_PATH, load_invoices, _share_history_load))
         if path == "/api/apply":
             # v2.12.4：源与目标均强制 realpath 授权，拒绝任意外部文件与符号链接逃逸
             raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)]
