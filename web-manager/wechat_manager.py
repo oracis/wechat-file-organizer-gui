@@ -5202,7 +5202,7 @@ class Handler(_BaseHandler):
             if "application/json" not in (self.headers.get("Content-Type") or "").lower():
                 self.send_plain(415, "json body required")
                 return False
-            if self.headers.get("X-CSRF-Token") != CSRF_TOKEN:
+            if not hmac.compare_digest(self.headers.get("X-CSRF-Token") or "", CSRF_TOKEN):
                 self.send_plain(403, "forbidden csrf token")
                 return False
         return True
@@ -5210,7 +5210,8 @@ class Handler(_BaseHandler):
     def body(self):
         try:
             n = int(self.headers.get("Content-Length", 0))
-            return json.loads(self.rfile.read(n) or b"{}")
+            # 上限 32MB：防止超大 Content-Length 撑爆内存（回环服务也守底线）
+            return json.loads(self.rfile.read(min(n, 1 << 25)) or b"{}")
         except Exception:
             return {}
 
@@ -5272,7 +5273,6 @@ class Handler(_BaseHandler):
             self.wfile.write(data)
             return
         if path == "/api/content/search":
-            qs = parse_qs(urlparse(self.path).query)
             q = qs.get("q", [""])[0]
             return self.send_json(search_reimbursable(q))
         if path == "/api/accounts":
@@ -5355,7 +5355,6 @@ class Handler(_BaseHandler):
         if path == "/api/rules/list":
             return self.send_json({"items": rules_list(), "dest": dest_dir()})
         if path == "/api/rules/preview":
-            qs = parse_qs(urlparse(self.path).query)
             return self.send_json(rule_preview(qs.get("id", [""])[0]))
         if path == "/api/backup/detail":
             qs = parse_qs(urlparse(self.path).query)

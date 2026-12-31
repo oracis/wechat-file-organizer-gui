@@ -160,7 +160,7 @@ def _primary_amount(items):
 def _fingerprint(items):
     """稳定指纹：仅覆盖该月单据业务身份，用于检测封账后单据是否被追加/改写。"""
     rows = sorted(
-        (str(x.get("path") or ""), str(x.get("status") or "pending"),
+        (os.path.normcase(str(x.get("path") or "")), str(x.get("status") or "pending"),
          "%.2f" % invoice._amount_of(x), str(x.get("number") or ""))
         for x in items if not x.get("undone"))
     raw = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
@@ -365,15 +365,15 @@ def check_closed(paths, tpl_path, records_fn):
         return None
     if isinstance(paths, str):
         paths = [paths]
-    targets = {os.path.abspath(str(p)) for p in (paths or [])
-               if isinstance(p, str) and p}
+    targets = {os.path.normcase(os.path.abspath(str(p)))
+               for p in (paths or []) if isinstance(p, str) and p}
     if not targets:
         return None
     for x in records_fn() or []:
         if not isinstance(x, dict):
             continue
         p = str(x.get("path") or "")
-        if p and os.path.abspath(p) in targets and not x.get("undone"):
+        if p and os.path.normcase(os.path.abspath(p)) in targets and not x.get("undone"):
             if invoice._month_of(x) in closed:
                 return "该月已封账，请先解封后再追加单据"
     return None

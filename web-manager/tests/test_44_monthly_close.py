@@ -150,6 +150,10 @@ class TestClosedMonthEffects(unittest.TestCase):
         fn = lambda: list(recs)  # noqa: E731
         err1 = mc.check_closed([p1], m.TPL_PATH, fn)
         self.assertEqual(err1, "该月已封账，请先解封后再追加单据")
+        self.assertEqual(mc.check_closed([p1.swapcase()], m.TPL_PATH, fn), err1,
+                         "Windows 大小写不敏感：改写路径大小写不得绕过封账守卫")
+        self.assertIn("normcase", open(mc.__file__, encoding="utf-8").read(),
+                      "守卫与指纹必须做大小写归一")
         self.assertIsNone(mc.check_closed(["D:/other/zz.pdf"], m.TPL_PATH, fn))
         self.assertEqual(mc.export_guard(None, "2026-12", m.TPL_PATH, fn), err1,
                          "按月导出已封账月份应被拒")
@@ -335,7 +339,12 @@ class TestFrontendAndStaticSafety(unittest.TestCase):
 
     def test_v2_strings_merge_and_budget(self):
         self.assertIn("v2.mc_title", m.V2_STRINGS)
-        self.assertEqual(len(open(m.__file__, encoding="utf-8").read()), 249970)
+        src = open(m.__file__, encoding="utf-8").read()
+        self.assertLessEqual(len(src), 250000, "test_19 主模块体积上限")
+        # 安全加固回归：CSRF 常量时间比较、请求体 32MB 上限
+        self.assertIn('hmac.compare_digest(self.headers.get("X-CSRF-Token") '
+                      'or "", CSRF_TOKEN)', src)
+        self.assertIn("min(n, 1 << 25)", src)
 
 
 if __name__ == "__main__":

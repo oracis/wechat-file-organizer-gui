@@ -11,6 +11,11 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 安全加固：CSRF 常量时间比较、请求体上限与封账守卫大小写归一（2026-12-31）
+
+- `wechat_manager.py`：`guard()` 的 CSRF 令牌比较由 `!=` 改为 `hmac.compare_digest`，与 ACCESS_TOKEN 口径一致；`body()` 请求体读取加 32MB 上限（`min(n, 1 << 25)`），防止超大 Content-Length 撑爆内存；顺带删除 `do_GET` 中 2 处冗余的查询串重复解析。证据：主模块 249964 字符，守住 250000 上限。
+- `monthly_close.py`：`check_closed()` 路径比对与 `_fingerprint()` 指纹计算统一加 `os.path.normcase` 大小写归一，Windows 下改写路径大小写不得绕过「已封账月份拒绝导出/改状态」守卫、同一批文件不再因大小写差异算出不同指纹。证据：`test_44` 新增 swapcase 绕过回归断言。
+- 测试与证据：`test_44_monthly_close.py` 13 例全部通过；全量回归见本条提交说明。
 ### 月度封账：月度盘点、结清冻结、解封留痕与封账守卫（2026-12-31）
 
 - 新增 `web-manager/monthly_close.py`（646 行，纯标准库、双端逐字节一致）：`monthly_inventory()` 月度盘点（份数、主单据金额、待办/疑似重复/需人工核对、例外留痕、报销包交付记录与逐模板口径复跑，阻断项与提示项分离）；`seal_month()` 一键封账（快照 + SHA-256 指纹 + 备注 + `forced`/`seal_count`，带未结项须显式确认）；`unseal_month()` 解封留痕（原因必填，记录原封账时间、指纹与次数）；`closing_html()` / `closing_csv()` 生成单文件 A4 月结汇总页与单据清单 CSV（全转义、无外链、内存生成不落临时文件）。
