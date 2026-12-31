@@ -151,11 +151,11 @@ def _danger_key(key):
 
 
 def issue_danger_confirm(action, key):
-    """签发一次性确认令牌；key 为规范化后的目标标识。"""
+    """签发一次性确认令牌；key 为规范化后的目标标识。总量超 64 淘汰最早到期。"""
     now = time.time()
     with _danger_confirm_lock:
-        for tok, (_, _, exp) in list(_danger_confirms.items()):
-            if exp < now:
+        for tok, (_, _, exp) in sorted(_danger_confirms.items(), key=lambda kv: kv[1][2]):
+            if exp < now or len(_danger_confirms) >= 64:
                 _danger_confirms.pop(tok, None)
         token = secrets.token_urlsafe(18)
         _danger_confirms[token] = (action, _danger_key(key), now + DANGER_CONFIRM_TTL)
@@ -1501,7 +1501,7 @@ def library_index_html():
         else:
             text = (rec.get("text") or "")[:SIDECAR_INDEX_LIMIT]
             source = rec.get("source") or ""
-        snippet = re.sub(r"\s+", " ", text[:200]).strip()
+        snippet = _WS_RE.sub(" ", text[:200]).strip()
         rows.append((ap, rec.get("name") or os.path.basename(ap),
                      rec.get("cat", "others"), rec.get("size", 0),
                      source, snippet, text[:SIDECAR_INDEX_LIMIT]))
@@ -1732,7 +1732,7 @@ def search_content(q, limit=200):
             continue
         pos = low.find(terms[0])
         start, end = max(0, pos - 40), min(len(text), pos + 120)
-        snippet = re.sub(r"\s+", " ", text[start:end]).strip()
+        snippet = _WS_RE.sub(" ", text[start:end]).strip()
         name = rec.get("name") or os.path.basename(ap)
         out.append({"path": ap, "name": name, "size": rec.get("size", 0),
                     "mtime": rec.get("mtime", 0), "cat": rec.get("cat", "others"),
@@ -5107,6 +5107,7 @@ def _v2t(key, **kwargs):
 
 
 _RANGE_RE = re.compile(r"^bytes=\d+-\d*$")
+_WS_RE = re.compile(r"\s+")
 
 
 def _js_html(v):

@@ -41,6 +41,15 @@ class TestDangerConfirmCore(unittest.TestCase):
             m._danger_confirms[tok] = (act, key, time.time() - 1)
         self.assertFalse(m.verify_danger_confirm(tok, "trash_purge", "a"))
 
+    def test_issue_caps_at_64_and_evicts_earliest(self):
+        """P3 加固：洪泛签发时总量上限 64，最早到期令牌先淘汰，最新令牌仍可用。"""
+        toks = [m.issue_danger_confirm("trash_purge", ["k%d" % i]) for i in range(70)]
+        self.assertLessEqual(len(m._danger_confirms), 64)
+        # 最早签发（最早到期）的令牌已被淘汰
+        self.assertFalse(m.verify_danger_confirm(toks[0], "trash_purge", "k0"))
+        # 最新令牌仍在且可用
+        self.assertTrue(m.verify_danger_confirm(toks[-1], "trash_purge", "k69"))
+
     def test_trash_purge_requires_token_even_direct_call(self):
         with Sandbox() as sb:
             p = sb.mkfile("secret.pdf", b"DATA", base=sb.dest)
