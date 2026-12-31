@@ -86,9 +86,6 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
         sys.exit(1)
     sys.exit(0)
 
-import manager_ui
-from i18n import t
-
 # 当前版本与更新检查仓库（公开 Release）
 APP_VERSION = "1.24.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
@@ -102,6 +99,11 @@ try:
     from tkinter import ttk, filedialog, messagebox, scrolledtext, Menu
 except ImportError:
     sys.exit(i18n.t("tk_missing"))
+
+# manager_ui 必须在 tkinter 守卫之后导入：它顶层定义 class ManagerFrame(tk.Frame)，
+# 无 Tk 解释器时若先导入会抛 AttributeError（tk=None）而不是给出 tk_missing 提示。
+import manager_ui
+from i18n import t
 
 MB = 1024 * 1024
 

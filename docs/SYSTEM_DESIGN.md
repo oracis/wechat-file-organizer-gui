@@ -53,7 +53,7 @@ flowchart TB
 
 | 文件 | 规模 | 职责 | 备注 |
 |---|---:|---|---|
-| `main.py` | 2,751 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.24.0` | 仅标准库 + 可选 Pillow |
+| `main.py` | 2,753 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.24.0` | 仅标准库 + 可选 Pillow |
 | `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
@@ -120,6 +120,7 @@ flowchart TB
 - **报销汇总 PDF（`pdfout.py`，2026-12-31）**：纯标准库原生 PDF 管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化并以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），按 Catalog→Pages 树取页；`PdfDoc.import_page()` 做资源闭包拷贝（字体/图片/XObject 引用重排 + 防环），导入页 `/Font` 只追加页脚字体不整体替换；`/W` 宽度用扁平逐字形对偶形式 `[gid [w] ...]`；加密、超限（单件 30 MB / 单件 60 页 / 总 300 页）与解析失败原件跳过并在台账页登记；排版层 `_Layout` 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。
 - **PDF 元数据与扫描件标记（2026-12-31）**：`pdfout.pdf_meta()` 解析页数与 `/Info` 字典（trailer → XRef 流字典 → 键集启发式三路定位；UTF-16BE 标题与 `D:` 日期归一；加密/垃圾/超限降级不抛异常）；索引时 PDF 记录落 `title`/`pages`，检索的 AND 匹配域扩到标题且标题全命中加权排前，`/api/pdfmeta`（`is_safe_preview` 守卫）供详情弹窗展示「页数 · 标题 · 作者 · 创建」；`extract_content()` 对无文本层 PDF 返回 `[无文本层（扫描件）…]` 可解释标记（搜「扫描件」即列出全部），加密件单独提示，标记经 `invoice.SCANNED_PDF_MARK` 进 `scan_files` → 台账 `scanned`/`needs_review`，把静默失败变成可解释结果。PDF 内嵌预览（`<embed type="application/pdf">` + `/api/preview` sandbox CSP）v2.12.2 起已有，本轮验证可用。
 - **PDF 检索与报销包增强（2027-01-01）**：检索命中页定位——`pdfout.page_texts()` 按页树逐页提取文本层（FlateDecode 内容流字面串，口径与 `_pdf_text` 一致），`pdfocr.extract_pdf_pages()` 返回 `(text, source, pages)` 四分支（文本层逐页 / OCR 逐页 / 加密与标记 None），索引落 `pt`（每页 20000 字符、120 页上限），检索命中页 `hp`（页内全关键词 AND）随结果行返回，前端 pdfm 角标追加「命中第 N 页」；报销包并入图片附件——`pdfout.add_image_page()` 把 JPEG（DCTDecode 原样直通）/PNG（内置 stdlib 解码：8bit 非隔行、色型 0/2/3/6 含调色板，FlateDecode）嵌为 A4 整页 XObject，与原件合并共用页数/字节预算，bmp/webp/tif 等不支持的图片格式如实登记；汇总 PDF 财务口径——`amount_to_cn()` 人民币大写（亿/万分段、角分、整）进合计带，末尾新增「附件清单」页（附件名称 + 页脚页码索引）；顺带修复 raw 页页脚字体名缺陷（`/F1` 硬编码 → raw 页注入名 `/WFO1`，此前合并原件页的页脚一直是乱码）。
+- **GUI 无 Tkinter 环境启动修复（2027-01-01）**：`main.py` 的 `import manager_ui` 与 `from i18n import t` 从 `APP_VERSION` 之前移到 tkinter `try/except` 守卫之后——`manager_ui.py` 顶层定义 `class ManagerFrame(tk.Frame)`，无 Tk 解释器（WorkBuddy 精简 Python、部分 Linux 源运行）下先导入会抛 `AttributeError: 'NoneType' object has no attribute 'Frame'`，反而到不了 `sys.exit(i18n.t("tk_missing"))`；现精简 Python 下打印 `tk_missing` 提示并退出（rc=1），有 Tk 时行为不变。
 - **扫描版 PDF OCR 兜底（`pdfocr.py`，2026-12-31）**：P1 收尾项。页光栅化非纯 stdlib 可及，做成选装增强——`available()` 探测 pymupdf(fitz) 或 pypdfium2（进程内缓存，都未装则全部入口返回空、行为回退扫描件标记现状）；`render_pngs()` 逐页渲染为 PNG（内置 stdlib PNG 编码器，BGR/BGRA/RGB 通吃、行尾填充容错，限 3 页、最长边 1700px ≈ A4 145dpi）；`ocr_pdf()` 逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract C API，零子进程），临时 PNG 即用即删，CJK 逐字空格归一与图片 OCR 同口径；`extract_pdf()` 承接 `extract_content` 整个 PDF 分支：文本层胜出 → 加密提示 → OCR 兜底（`source="pdf-ocr"`）→ 扫描件标记四分支。`pdf-ocr` 纳入索引 OCR 统计、meta 落库与检索/详情元数据行，`scan_files` 对 OCR 文本正常识别（扫描发票从此可进台账）。实测端到端：渲染 + Windows OCR 识别「电子发票金额一百元整」0.5s。
 
 ### 3.3.1 事项模板（第一、二、三刀已实现）

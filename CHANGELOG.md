@@ -17,6 +17,11 @@
 - 技能包：`scripts/` 同步 `pdfout.py`、`pdfocr.py`、`wechat_manager.py`、`v2strings.py`、`web_app_v2.py`，双端 14 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（713 → 740，补本轮能力）。
 - 留下批不在本次：无。端到端实测：400×300 PNG 渐变图与 2 页手写 PDF 原件并入同一报销汇总（5 页，图片页 pdfium 渲染目检色彩/居中正确、清单页码 第 2 页/第 3–4 页准确、金额大写「人民币贰佰元整」上版式）。
 
+### GUI 无 Tkinter 环境启动修复（2027-01-01）
+
+- `main.py`：`import manager_ui` 与 `from i18n import t` 移到 tkinter `try/except` 守卫之后。此前无 Tk 解释器（精简 Python / 无 tkinter 的系统 Python / wheel 源码运行）会先在 `manager_ui.py` 顶层 `class ManagerFrame(tk.Frame)` 抛 `AttributeError: 'NoneType' object has no attribute 'Frame'`，到不了既有的 `sys.exit(i18n.t("tk_missing"))` 友好提示；现改为打印提示并退出（rc=1），有 Tk 时行为不变（2,751 → 2,753 行）。
+- 验证：wheel 重打（`wechat_file_organizer-1.24.0-py3-none-any.whl`，314,706 字节，sha256 `8fcf41d7…`）；精简 Python 下 `python -m wechat_file_organizer` 与 `bin/wechat-file-organizer.exe` 均输出 `tk_missing` 提示、rc=1、无 traceback；系统 Python 3.15 下 GUI 正常开窗（1296×859）并完成扫描；Web 入口 `/api/health` 200；`test_14_bridge` 20 例、`test_42_gui_source_memory` 7 例通过。
+
 ## [1.24.0] - 2027-01-01
 
 随包 Web 管理器 PDF 三档增强：报销包一键合并 PDF、元数据提取与扫描件标记、扫描版 OCR 兜底；检索标题加权。新增 test_47~49 共 48 例，全量 713 例；GUI 无变化。明细见 3e2b16e / 105b561 / 237ab65。
