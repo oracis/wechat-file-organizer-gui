@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-31 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.23.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀与月度封账增强（665 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.23.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账与报销汇总 PDF（pdfout）增强（681 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -57,19 +57,21 @@ flowchart TB
 | `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
-| `web-manager/wechat_manager.py` | 5,916 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束 |
+| `web-manager/wechat_manager.py` | 5,951 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束（实测 249,666） |
 | `web-manager/reimburse_templates.py` | 847 行 | 事项模板口径定义、原子存取、命中计算、校验条、例外留痕、提交口径注入与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
 | `web-manager/monthly_close.py` | 646 行 | 月度封账：月度盘点、封账快照与指纹、解封留痕、封账守卫、A4 汇总 / CSV 与 `CLOSE_STRINGS` 词条 | 纯标准库、双端逐字节一致；只写精确状态文件，不触碰微信源目录与授权归档根 |
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
 | `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
 | `web-manager/invoice.py` | 764 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容 |
+| `web-manager/pdfout.py` | 1,465 行 | 报销汇总 PDF 纯标准库原生生成：TrueType/TTC 解析与子集化嵌入（Identity-H）、A4 流式排版与网格表、原件 PDF 页级解析与合并（含 ObjStm）、加密/坏件降级登记 | 零第三方依赖、零子进程；不联网、不落临时文件；双端逐字节一致 |
+| `web-manager/v2strings.py` | 21 行 | P2-3 检索即报销词条 `INV_STRINGS`（自 `wechat_manager` 外移以留字符预算） | 经 `V2_STRINGS.update()` 合并，延续 `TPL_STRINGS`/`CLOSE_STRINGS` 先例；双端逐字节一致 |
 | `web-manager/share.py` | 233 行 | ZIP / AES-256 打包、内存条目 `extras`、原子写入、zip-slip 清洗 | 缺 `pyzipper` 时拒绝加密打包 |
 | `web-manager/vault.py` | 677 行 | 加密保险箱：PBKDF2-HMAC-SHA256（20 万次）+ 纯 Python ChaCha20 + HMAC-SHA256 | Encrypt-then-MAC、幂等临时明文清理 |
 | `web-manager/i18n.py` | 1,254 行 | zh/en 双语词条与 UI 字体/分类/方案语义接口 | skill 侧含 CLI 独有尾部词条，故不逐字节相同 |
-| `web-manager/web_style.py` / `web_app.py` / `web_app_v2.py` / `web_ui.py` | 14 / 802 / 1,126 / 8 行（HTML 骨架单行 38 KB） | CSS + 前端 JS 前半 + JS 后半（10 段字面量拼接）+ HTML 骨架 | 拼接结果逐字节一致，消除静态分析 partial；32 处响应头写出走 `_hdr()` |
+| `web-manager/web_style.py` / `web_app.py` / `web_app_v2.py` / `web_ui.py` | 14 / 802 / 1,266 / 8 行（HTML 骨架单行 38 KB） | CSS + 前端 JS 前半 + JS 后半（10 段字面量拼接）+ HTML 骨架 | 拼接结果逐字节一致，消除静态分析 partial；32 处响应头写出走 `_hdr()` |
 | `scripts/organize.py`（skill） | 86 KB | 无头扫描/归类/去重/HTML 报告/JSON 规则/回收站清理 | 独立可信根 + 源身份与内容复核，zero-subprocess |
 
-**共享一致性**：GUI `web-manager/` 与 skill `scripts/` 的 `alias`、`invoice`、`pathguard`、`share`、`vault`、`web_app`、`web_app_v2`、`web_style`、`web_ui`、`wechat_manager`、`reimburse_templates` 共 **11 个模块逐字节一致**；`i18n.py` 各自扩展端侧独有词条。
+**共享一致性**：GUI `web-manager/` 与 skill `scripts/` 的 `alias`、`invoice`、`pathguard`、`pdfout`、`share`、`vault`、`v2strings`、`web_app`、`web_app_v2`、`web_style`、`web_ui`、`wechat_manager`、`reimburse_templates` 共 **13 个模块逐字节一致**；`i18n.py` 各自扩展端侧独有词条。
 
 ---
 
@@ -112,12 +114,13 @@ flowchart TB
 - `index_worker(opts)` 后台建索引：`extract_content()` 支持文本、`_ooxml_text()`（单成员 8 MiB / 整份 32 MiB 上限）、`_pdf_text()`（单流 8 MiB 上限）、图片 OCR。
 - OCR 全部进程内：`_win_ocr_inproc()` 经 `ctypes` 调 `Windows.Media.Ocr`（优先 `zh-CN`），`_tesseract_inproc()` 调 leptonica + libtesseract C API；无 `subprocess`、无 PowerShell 脚本。
 - `search_content()` 返回缓存路径与片段前逐条 `_guard_input()` 复核当前授权。
-- `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv`、`报销事项汇总打印页.html`、`报销对账表.xlsx` 以内存条目打入 ZIP（可选 AES-256，缺 `pyzipper` 拒绝明文降级）。
+- `invoice_scan()` 识别发票/回单/合同/对账单/报销附件并生成 `biz_key`；`invoice_ledger()` 按业务键查重（只提示不阻断）；`invoice_pack()` 逐条独立复核 `_in_archive()`、受保护微信源与 `_guard_input()`，经 `share.build_zip(extras=...)` 把 `报销台账.csv`、`报销事项汇总打印页.html`、`报销对账表.xlsx` 与 `报销事项汇总.pdf` 以内存条目打入 ZIP（可选 AES-256，缺 `pyzipper` 拒绝明文降级）；PDF 由 `pdfout.pack_pdf_extra()` 生成，`include_print_pdf=False` 可关闭，生成失败仅返回 `pdf_warn` 提示、不影响包内其余内容。
 - 交付包纯计算层在 `invoice.py`：`reimburse_groups()` 按「打包统一 `event` > 单据显式 `group` > 月份·往来方」分组，附单按「显式 `attach_to` > 同事项非发票单据随附」关联，附单金额不重复计入事项合计；`to_print_html()` 生成单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本，浏览器打印即 PDF）；`to_xlsx()` 用 `zipfile` + OOXML 写 4 Sheet 对账表（文本一律 `inlineStr` + 公式注入转义、金额列数值、首行冻结），零第三方依赖、不落临时文件。
+- **报销汇总 PDF（`pdfout.py`，2026-12-31）**：纯标准库原生 PDF 管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化并以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），按 Catalog→Pages 树取页；`PdfDoc.import_page()` 做资源闭包拷贝（字体/图片/XObject 引用重排 + 防环），导入页 `/Font` 只追加页脚字体不整体替换；`/W` 宽度用扁平逐字形对偶形式 `[gid [w] ...]`；加密、超限（单件 30 MB / 单件 60 页 / 总 300 页）与解析失败原件跳过并在台账页登记；排版层 `_Layout` 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。
 
 ### 3.3.1 事项模板（第一、二、三刀已实现）
 
-> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 665 例验收；月度封账见 §3.3.2。产品口径见 `docs/PRD.md` §9。
+> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 681 例验收；月度封账见 §3.3.2。产品口径见 `docs/PRD.md` §9。
 
 - **数据边界**：模板口径定义存于 `TPL_PATH = ~/.wechat_file_organizer/reimburse_templates.json`，例外放行留痕存于同目录 `EXC_PATH = reimburse_exceptions.json`（由 `exc_path_of(TPL_PATH)` 派生）；两者均用独立 `*_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），纳入 `tests/sandbox.py` 重定向与 `test_00_isolation.py` 隔离快照；不改动 `invoices.json` 单据结构，不扩大授权根集合。
 - **API 路由**：`wechat_manager.Handler` 在 `guard()` / `guard(need_token=True)` 之后以 `path.startswith("/api/reimburse/templates")` 统一派发给 `reimburse_templates.api_dispatch()`，白名单 `ROUTES` 含 7 条：`GET /api/reimburse/templates`（列表 + 汇总）、`GET /api/reimburse/templates/preview?id=`（单模板命中预览 + 校验条 + 例外留痕）、`GET /api/reimburse/templates/exceptions`（例外留痕列表）、`POST /api/reimburse/templates/save` / `delete` / `toggle` / `exception`（例外登记）。前端 `web_app_v2.py` 第 10 段（`_JS_V2_P10`）实现列表、编辑器字段回填、启停/复制/删除、套用后填入现有 `CSEL` 勾选集与校验条 / 例外放行交互；`TPL_STRINGS` 由 `V2_STRINGS.update()` 合并，避免主模块触及 250000 字符上限。
@@ -131,7 +134,7 @@ flowchart TB
 
 ### 3.3.2 月度封账（已实现）
 
-> **状态**：与事项模板三刀同期实现，纳入 665 例验收。产品口径见 `docs/PRD.md` §9.7。
+> **状态**：与事项模板三刀同期实现，纳入 681 例验收。产品口径见 `docs/PRD.md` §9.7。
 
 - **数据边界**：封账记录存于 `close_path_of(TPL_PATH)` 派生的 `monthly_closings.json`（与模板清单同目录，随沙箱 `TPL_PATH` 自动重定向），结构为 `{version: 1, closings: {月份: 封账记录}, history: [seal/unseal 留痕]}`；`CLOSE_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），损坏或版本不符 fail-safe 回退空账；只写该精确状态文件，绝不改写 `invoices.json` 单据业务归属。
 - **月度盘点**：`monthly_inventory()` 以 `invoice.ledger()` 输出为输入，统计当月份数、主单据金额（重复单不计金额）、待办 / 疑似重复 / 需人工核对 / 例外留痕份数与报销包交付记录（复用 `_share_history_load()` 中 `kind=reimbursement` 条目），并逐个复跑启用中的事项模板口径校验；待办未结清列为阻断项（`blockers`），重复 / 需核对 / 缺件 / 无交付记录列为提示（`warnings`），输出稳定指纹（对当月单据业务身份做 SHA-256）。
@@ -257,7 +260,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 46 个 `test_*.py`（`test_00` ~ `test_45`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 47 个 `test_*.py`（`test_00` ~ `test_45` + `test_47`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -274,8 +277,9 @@ flowchart TB
 | 事项模板第一、二、三刀 | `test_43_reimburse_templates.py` | 默认模板与字段白名单清洗、原子写与损坏回退、CRUD、命中 AND 过滤与固定排除、口径过宽与必备单据/重复/需核对校验、套用预览与汇总、例外放行登记原子写与路径归属安全门、HTML 注入转义、清单与报销包随交付留痕、提交口径占位符与输出偏好注入、manual 附单模式、encrypt 偏好拒绝明文降级与路径/模板安全门、HTTP 全链路与授权门顺序、前端校验条/提交口径绑定与词条、静态安全 |
 | 月度封账 | `test_44_monthly_close.py` | 盘点统计与主单据金额口径、阻断与提示项、封账/解封/重封计数与留痕、损坏回退与原子写、已封账月份排除模板命中、状态变更/报销包/一键清单守卫、按月导出守卫、封账不改写 invoices.json、A4 汇总转义与无外链、CSV、HTTP 全链路与授权门顺序、前端绑定与词条、静态安全 |
 | 安全加固 | `test_45_security_hardening.py` | CSRF 常量时间比较、请求体 32MB 上限、POST 兜底文案收敛、内嵌脚本 JSON 转义与还原、首页占位符接线、预览 Range 白名单正则与 HTTP 行为（负数/超界/倒序回退 200 全量）、体积预算；危险确认令牌总量上限回归在 test_18 |
+| 报销汇总 PDF（pdfout） | `test_47_pdfout.py` | TrueType 子集化往返（gid/cmap 保持）、PDF 对象结构与 xref 精确性、原件页级合并与资源闭包、加密与坏件跳过登记、无字体降级原因、wrap 行首禁排、打包集成（含 `include_print_pdf` 开关与词条）、解析器鲁棒性（二进制伪对象不卡死、`_Ref` 对象号）、前端勾选框与模板偏好联动 |
 
-**当前基线（2026-12-31 实测）**：通过 665 / 失败 0 / 错误 0 / 跳过 0（179.3s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：通过 681 / 失败 0 / 错误 0 / 跳过 0（370.3s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

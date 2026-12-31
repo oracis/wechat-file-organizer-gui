@@ -890,6 +890,7 @@ _JS_V2_P8 = (
     "    document.getElementById('invpackcsv').checked=!!to.csv;\n"
     "    document.getElementById('invpackhtml').checked=to.print_html!==false;\n"
     "    document.getElementById('invpackxlsx').checked=to.xlsx!==false;\n"
+    "    if(ts.output.print_pdf===false)document.getElementById('invpackpdf').checked=false;\n"
     "    if(!document.getElementById('invpacktitle').value&&ts.title)document.getElementById('invpacktitle').value=ts.title}\n"
     '  var plan=invPackPlan();\n'
     '  var sum=0;plan.items.forEach(function(x){sum+=(x.amount||0)});\n'
@@ -964,6 +965,7 @@ _JS_V2_P9 = (
     "    event:document.getElementById('invpackevent').value,\n"
     "    include_print_html:document.getElementById('invpackhtml').checked,\n"
     "    include_xlsx:document.getElementById('invpackxlsx').checked,\n"
+    "    include_print_pdf:document.getElementById('invpackpdf').checked,\n"
     "    mark_submitted:document.getElementById('invpackmark').checked,template_id:tid\n"
     '  },function(d){\n'
     '    done();\n'
@@ -972,6 +974,7 @@ _JS_V2_P9 = (
     "    document.getElementById('invpackpwd').value='';document.getElementById('invpackpwd2').value='';\n"
     '    if(plan.from_search){CSEL.clear();CCPACK=null;renderC()}else if(plan.paths.length)INVSEL.clear();\n'
     "    toast(T('v2.inv_pack_done',{name:d.name,n:d.n}));\n"
+    "    if(d.pdf_warn)toast(d.pdf_warn);\n"
     "    loadInvoices();loadShareHist();\n"
     '  },function(){done()});\n'
     '};\n'

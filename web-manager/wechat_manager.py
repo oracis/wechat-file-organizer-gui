@@ -42,6 +42,8 @@ import alias  # v2.12 联系人/项目别名映射与可解释归属线索（纯
 import pathguard  # v2.12.1 实现级路径边界守卫（纯标准库）
 import reimburse_templates
 import monthly_close  # 月度封账（纯标准库）
+import pdfout  # P1-PDF 报销汇总 PDF 生成与原件页合并（纯标准库）
+import v2strings  # V2 词条外移仓（控制主模块 250000 字符预算）
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -1928,14 +1930,14 @@ def invoice_status(paths, status, note="", group=None, attach_to=None):
 
 def invoice_pack(paths=None, month="", title="", password="",
                  include_csv=True, mark_submitted=False, event="",
-                 include_print_html=True, include_xlsx=True, template_id=""):
-    """一键报销包：原件 + 台账 CSV + A4 打印页 + 多 Sheet 对账表打成单个 ZIP（可 AES 加密）。
+                 include_print_html=True, include_xlsx=True, template_id="",
+                 include_print_pdf=True):
+    """一键报销包：原件 + 台账 CSV + A4 打印页 + 对账表 + 报销汇总 PDF 打成单个 ZIP。
 
     paths 为空时自动挑「待报销、非重复、有金额」的发票；指定 month 时只挑该月。
-    event 为本次统一报销事项名（留空则按单据显式 group 或「月份 · 往来方」分组）。
-    安全门：只接受台账中存在、且位于归档目录内的真实副本，绝不打包微信源文件；
-    密码保护复用分享模块的 AES 能力与原子写入，缺 pyzipper 时拒绝明文降级。
-    打印页与 xlsx 均在内存中生成，不落临时文件，也不含外部资源。
+    include_print_pdf 为 True 时额外附「报销汇总.pdf」（台账 A4 排版 + 合并包内
+    PDF 原件页；无可用中文字体或解析失败时降级跳过，原因写入返回值 pdf_warn）。
+    安全门：只接受台账中存在、且位于归档目录内的真实副本，绝不打包微信源文件。
     """
     month = str(month or "").strip()
     led = invoice_ledger()
@@ -2019,6 +2021,13 @@ def invoice_pack(paths=None, month="", title="", password="",
     if include_xlsx:
         extras.append({"name": "报销对账表.xlsx", "data": invoice.to_xlsx(
             valid, title=title or "报销对账表", event=event, submission=submission)})
+    pdf_warn = ""
+    if include_print_pdf:
+        nm, pdata, pdf_warn = pdfout.pack_pdf_extra(
+            valid, title=title or "报销事项汇总", event=event,
+            exceptions=excs, submission=submission)
+        if nm:
+            extras.append({"name": nm, "data": pdata})
 
     res = share.build_zip(src_paths, out_path, names=names, rels=rels,
                           password=password, extras=extras)
@@ -2029,6 +2038,8 @@ def invoice_pack(paths=None, month="", title="", password="",
     res["csv"] = bool(include_csv)
     res["print_html"] = bool(include_print_html)
     res["xlsx"] = bool(include_xlsx)
+    res["print_pdf"] = bool(include_print_pdf)
+    res["pdf_warn"] = pdf_warn
     res["submission"] = submission
     if res.get("ok"):
         _remember_share_file(res.get("path") or out_path)
@@ -2048,6 +2059,7 @@ def invoice_pack(paths=None, month="", title="", password="",
                       "month": month, "csv": bool(include_csv),
                       "event": res["event"], "groups": len(groups),
                       "print_html": bool(include_print_html), "xlsx": bool(include_xlsx),
+                      "print_pdf": bool(include_print_pdf),
                       "template": (submission or {}).get("template_name", "")})
         track_event("reimbursement_pack", n=res["n"], bytes=res["bytes"],
                     encrypted=bool(res["encrypted"]), month=month,
@@ -5021,6 +5033,7 @@ V2_STRINGS = {
     "v2.inv_pack_event_ph": {"zh": "留空则按「月份 · 往来方」自动分组", "en": "Blank: group automatically by month and counterparty"},
     "v2.inv_pack_html": {"zh": "附「报销事项汇总打印页.html」（浏览器打印为 A4 PDF）", "en": "Include A4 print page HTML (print to PDF in browser)"},
     "v2.inv_pack_xlsx": {"zh": "附「报销对账表.xlsx」（多 Sheet 对账表）", "en": "Include multi-sheet reconciliation XLSX"},
+    "v2.inv_pack_pdf": {"zh": "附「报销汇总.pdf」（台账 A4 排版 + 合并 PDF 原件）", "en": "Include Summary.pdf (A4 ledger + merged PDF originals)"},
     "v2.inv_pack_mark": {"zh": "打包后把包内发票标为「已提交」", "en": "Mark packed invoices as submitted"},
     "v2.inv_pack_go": {"zh": "生成报销包", "en": "Create pack"},
     "v2.inv_pack_working": {"zh": "正在打包…", "en": "Packing…"},
@@ -5030,18 +5043,6 @@ V2_STRINGS = {
     "v2.inv_pack_pv": {"zh": "共 {n} 张发票，合计 {m}", "en": "{n} invoice(s), total {m}"},
     "v2.inv_pack_no_valid": {"zh": "没有可打包的待报销发票，请先扫描或调整筛选", "en": "No eligible pending invoices. Scan invoices or adjust filters first."},
     "v2.inv_pack_done": {"zh": "报销包已生成：{name}（{n} 张发票）", "en": "Reimbursement pack created: {name} ({n} invoice(s))"},
-    # P2-3 检索即报销：内容检索结果直接勾选并生成报销包 / 一键导出报销清单
-    "v2.cc_pack": {"zh": "从检索结果打包报销", "en": "Pack from search"},
-    "v2.cc_export": {"zh": "一键导出报销清单", "en": "Export checklist"},
-    "v2.cc_sum": {"zh": "可报销 {n} 份 · 事项 {g} 个 · 合计 {m}", "en": "{n} reimbursable · {g} group(s) · total {m}"},
-    "v2.cc_sel_sum": {"zh": "已选 {n} 份 · 事项 {g} 个 · 合计 ¥{m}", "en": "Selected {n} · {g} group(s) · ¥{m}"},
-    "v2.cc_all_sum": {"zh": "可报销 {n} 份 · 合计 ¥{m}（勾选后打包/导出）", "en": "{n} eligible · ¥{m} (select to pack/export)"},
-    "v2.cc_groups": {"zh": "按事项勾选：", "en": "By group:"},
-    "v2.cc_from_search": {"zh": "来自内容检索：{n} 份单据，合计 {m}", "en": "From search: {n} doc(s), total {m}"},
-    "v2.cc_no_eligible": {"zh": "当前检索结果没有可报销单据", "en": "No reimbursable documents in these results"},
-    "v2.cc_pick_first": {"zh": "请先勾选单据（可按事项一键选择或点全选）", "en": "Select items first (by group or Select All)"},
-    "v2.cc_export_done": {"zh": "报销清单已导出：{name}", "en": "Checklist exported: {name}"},
-    "v2.cc_bad_fmt": {"zh": "不支持的报销清单格式", "en": "Unsupported checklist format"},
     # v2.11 单据类型扩展与一键撤销归档
     "v2.undo_sel": {"zh": "撤销归档", "en": "Undo archive"},
     "v2.undo_row": {"zh": "撤销", "en": "Undo"},
@@ -5095,6 +5096,7 @@ V2_STRINGS = {
 }
 V2_STRINGS.update(reimburse_templates.TPL_STRINGS)
 V2_STRINGS.update(monthly_close.CLOSE_STRINGS)
+V2_STRINGS.update(v2strings.INV_STRINGS)
 
 
 def _v2t(key, **kwargs):
@@ -5813,7 +5815,8 @@ class Handler(_BaseHandler):
                 event=str(data.get("event", "")),
                 include_print_html=bool(data.get("include_print_html", True)),
                 include_xlsx=bool(data.get("include_xlsx", True)),
-                template_id=str(data.get("template_id", ""))))
+                template_id=str(data.get("template_id", "")),
+                include_print_pdf=bool(data.get("include_print_pdf", True))))
         if path == "/api/invoice/checklist":
             res = reimburse_checklist(
                 data.get("paths"), event=str(data.get("event", "")),

@@ -7,6 +7,15 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+### Web 管理器：报销包一键合并 PDF（2026-12-31）
+
+- `web-manager/pdfout.py`（新增，1,465 行，纯标准库）：报销汇总 PDF 原生生成管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化，以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），Catalog→Pages 树取页；`PdfDoc.import_page()` 资源闭包拷贝（字体/图片/XObject 引用重排 + 防环）；排版层 A4 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。加密、超限（单件 30 MB / 60 页，总计 300 页）与解析失败原件跳过并在台账页如实登记，不影响包内其余内容。三重实现级证据：pypdf 结构校验（xref 逐对象偏移精确）、pdfium 渲染目检（中文/ASCII 字距正常、页脚页码注入）、真实第三方 PDF 并入（95 页 0.81s）。
+- `web-manager/wechat_manager.py`：`invoice_pack` 增 `include_print_pdf`（默认开，前端勾选框 `v2.inv_pack_pdf` 双语词条），extras 增加 `报销事项汇总.pdf`（`pdfout.pack_pdf_extra`），生成失败仅返回 `pdf_warn` 不阻断打包；P2-3 检索即报销 11 条 `cc_*` 词条外移至 `web-manager/v2strings.py`（新增，21 行，经 `V2_STRINGS.update()` 合并），源码保持 `test_19` 250000 字符上限内（实测 249,666）。
+- 前端：`web_ui.py` 打包弹窗加「附报销汇总.pdf」勾选框；`web_app_v2.py` 补模板偏好联动、POST body `include_print_pdf` 与 `pdf_warn` toast。
+- 测试：`tests/test_47_pdfout.py`（新增 16 例：字体子集往返、结构与 xref、页合并与资源闭包、加密/坏件降级、无字体降级、wrap 禁排、打包集成、前端与词条、解析器鲁棒性）；`test_15_reimbursement.py` 精确包内容断言处补 `include_print_pdf=False`；`test_28` JS 指纹更新。口径：全量 665 → **681 例**（370.3s，0 失败/0 错误/0 跳过，实测需可选依赖 `pyzipper`）；README / PRD / SYSTEM_DESIGN 测试口径同步 681 例 / 47 个 `test_*.py`，SD 测试表补 test_47 行、模块表补 pdfout/v2strings 行、共享一致 11 → 13 个模块。
+- 技能包：`scripts/` 同步 `pdfout.py`、`v2strings.py`、`wechat_manager.py`、`web_app_v2.py`、`web_ui.py`，双端逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 口径同步（665 → 681，报销包内容补 PDF 交付物）。
+
+
 ## [1.23.1] - 2026-12-31
 
 ### 钩子全链路验证发布（2026-12-31）
