@@ -8,15 +8,18 @@
   - 只同步「docs/ 与目标目录同名」的文件（不往 D:/wedoc 塞新文件，
     那里的 inspect.err、skill_i18n_2121.py 等本地文件一律不动）；
   - 按字节比较，一致就跳过，有差异才覆盖写入；
-  - 默认实际写入；--dry-run 只报告不写。
+  - 覆盖前先列出待覆盖文件及大小（docs/ 当前 → 目标当前），确认后才写入；
+  - --dry-run 只列不写、不问；--yes 跳过确认（供脚本化调用）。
 
 用法：
-  python scripts/sync_docs_to_wedoc.py             # 同步（实际写入）
-  python scripts/sync_docs_to_wedoc.py --dry-run   # 只看会改什么
+  python scripts/sync_docs_to_wedoc.py             # 列清单 → 确认 → 写入
+  python scripts/sync_docs_to_wedoc.py --dry-run   # 只看会改什么，不写不问
+  python scripts/sync_docs_to_wedoc.py --yes       # 跳过确认直接写
   python scripts/sync_docs_to_wedoc.py --target X  # 目标目录改别的（默认 D:/wedoc）
 """
 import argparse
 import filecmp
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -26,11 +29,20 @@ DOCS = REPO_ROOT / "docs"
 DEFAULT_TARGET = Path(r"D:/wedoc")
 
 
+def human(n: int) -> str:
+    for unit in ("B", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return "%.1f %s" % (n, unit) if unit != "B" else "%d B" % n
+        n /= 1024.0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="docs/ 同名文件回写本地目录（仓库为准）")
-    ap.add_argument("--dry-run", action="store_true", help="只报告差异，不写入")
+    ap.add_argument("--dry-run", action="store_true", help="只报告差异，不写入不确认")
+    ap.add_argument("--yes", "-y", action="store_true",
+                    help="跳过确认直接写入（供脚本化调用）")
     ap.add_argument("--target", type=Path, default=Path(
-        __import__("os").environ.get("WEDOC_DIR") or DEFAULT_TARGET),
+        os.environ.get("WEDOC_DIR") or DEFAULT_TARGET),
         help="目标目录（默认 D:/wedoc，可用环境变量 WEDOC_DIR 覆盖）")
     args = ap.parse_args()
 
@@ -41,7 +53,7 @@ def main() -> int:
         print("ERROR: 目标目录不存在: %s" % args.target)
         return 1
 
-    updated, same = [], []
+    pending, same = [], []  # pending: (name, src_size, dst_size)
     for src in sorted(DOCS.iterdir()):
         if not src.is_file():
             continue
@@ -51,19 +63,40 @@ def main() -> int:
         if filecmp.cmp(src, dst, shallow=False):
             same.append(src.name)
         else:
-            updated.append(src.name)
-            if not args.dry_run:
-                shutil.copy2(src, dst)
+            pending.append((src.name, src.stat().st_size, dst.stat().st_size))
 
     print("目标: %s" % args.target)
-    for n in updated:
-        print("已同步: %s" % n)
+    if pending:
+        print("待覆盖 %d 个文件（docs/ 仓库版 → 目标当前）：" % len(pending))
+        for n, s1, s0 in pending:
+            print("  - %-52s %9s → %9s" % (n, human(s1), human(s0)))
     for n in same:
         print("一致跳过: %s" % n)
-    if not updated and not same:
+    if not pending and not same:
         print("docs/ 与目标目录无同名文件")
-    print("合计: 同步 %d / 一致 %d%s" % (len(updated), len(same),
-          "（dry-run 未写入）" if args.dry_run else ""))
+
+    if not pending:
+        print("合计: 待覆盖 0 / 一致 %d，无事可做" % len(same))
+        return 0
+
+    if args.dry_run:
+        print("合计: 待覆盖 %d / 一致 %d（dry-run 未写入）" % (len(pending), len(same)))
+        return 0
+
+    # 覆盖前确认：交互终端问 y/n；非交互（管道/脚本）必须显式 --yes
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("非交互环境跳过确认被拒绝，请加 --yes 显式放行")
+            return 1
+        ans = input("确认覆盖以上 %d 个文件？[y/N] " % len(pending)).strip().lower()
+        if ans != "y":
+            print("已取消，未写入")
+            return 0
+
+    for n, _s1, _s0 in pending:
+        shutil.copy2(DOCS / n, args.target / n)
+        print("已同步: %s" % n)
+    print("合计: 覆盖 %d / 一致 %d" % (len(pending), len(same)))
     return 0
 
 
