@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2026-12-31 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.23.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀与月度封账增强（669 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.23.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀与月度封账增强（670 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -117,7 +117,7 @@ flowchart TB
 
 ### 3.3.1 事项模板（第一、二、三刀已实现）
 
-> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 669 例验收；月度封账见 §3.3.2。产品口径见 `docs/PRD.md` §9。
+> **状态**：2026-12-31 评审通过后已实现第一刀（模板存取 + 命中计算 + 套用预览）、第二刀（套用结果页校验条 + 例外放行留痕）与第三刀（导出注入提交口径与输出偏好），纳入 670 例验收；月度封账见 §3.3.2。产品口径见 `docs/PRD.md` §9。
 
 - **数据边界**：模板口径定义存于 `TPL_PATH = ~/.wechat_file_organizer/reimburse_templates.json`，例外放行留痕存于同目录 `EXC_PATH = reimburse_exceptions.json`（由 `exc_path_of(TPL_PATH)` 派生）；两者均用独立 `*_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），纳入 `tests/sandbox.py` 重定向与 `test_00_isolation.py` 隔离快照；不改动 `invoices.json` 单据结构，不扩大授权根集合。
 - **API 路由**：`wechat_manager.Handler` 在 `guard()` / `guard(need_token=True)` 之后以 `path.startswith("/api/reimburse/templates")` 统一派发给 `reimburse_templates.api_dispatch()`，白名单 `ROUTES` 含 7 条：`GET /api/reimburse/templates`（列表 + 汇总）、`GET /api/reimburse/templates/preview?id=`（单模板命中预览 + 校验条 + 例外留痕）、`GET /api/reimburse/templates/exceptions`（例外留痕列表）、`POST /api/reimburse/templates/save` / `delete` / `toggle` / `exception`（例外登记）。前端 `web_app_v2.py` 第 10 段（`_JS_V2_P10`）实现列表、编辑器字段回填、启停/复制/删除、套用后填入现有 `CSEL` 勾选集与校验条 / 例外放行交互；`TPL_STRINGS` 由 `V2_STRINGS.update()` 合并，避免主模块触及 250000 字符上限。
@@ -131,7 +131,7 @@ flowchart TB
 
 ### 3.3.2 月度封账（已实现）
 
-> **状态**：与事项模板三刀同期实现，纳入 669 例验收。产品口径见 `docs/PRD.md` §9.7。
+> **状态**：与事项模板三刀同期实现，纳入 670 例验收。产品口径见 `docs/PRD.md` §9.7。
 
 - **数据边界**：封账记录存于 `close_path_of(TPL_PATH)` 派生的 `monthly_closings.json`（与模板清单同目录，随沙箱 `TPL_PATH` 自动重定向），结构为 `{version: 1, closings: {月份: 封账记录}, history: [seal/unseal 留痕]}`；`CLOSE_LOCK` + `tmp` + `os.replace` 原子写（非 Windows 0600），损坏或版本不符 fail-safe 回退空账；只写该精确状态文件，绝不改写 `invoices.json` 单据业务归属。
 - **月度盘点**：`monthly_inventory()` 以 `invoice.ledger()` 输出为输入，统计当月份数、主单据金额（重复单不计金额）、待办 / 疑似重复 / 需人工核对 / 例外留痕份数与报销包交付记录（复用 `_share_history_load()` 中 `kind=reimbursement` 条目），并逐个复跑启用中的事项模板口径校验；待办未结清列为阻断项（`blockers`），重复 / 需核对 / 缺件 / 无交付记录列为提示（`warnings`），输出稳定指纹（对当月单据业务身份做 SHA-256）。
@@ -273,10 +273,10 @@ flowchart TB
 | GUI 源目录探测与记忆 | `test_42_gui_source_memory.py` | 记忆读写与保留其他配置、目录失效/配置损坏 fail-safe、探测优先级、其他固定盘候选、Documents 特征回退、`main.py` 接线静态断言 |
 | 事项模板第一、二、三刀 | `test_43_reimburse_templates.py` | 默认模板与字段白名单清洗、原子写与损坏回退、CRUD、命中 AND 过滤与固定排除、口径过宽与必备单据/重复/需核对校验、套用预览与汇总、例外放行登记原子写与路径归属安全门、HTML 注入转义、清单与报销包随交付留痕、提交口径占位符与输出偏好注入、manual 附单模式、encrypt 偏好拒绝明文降级与路径/模板安全门、HTTP 全链路与授权门顺序、前端校验条/提交口径绑定与词条、静态安全 |
 | 月度封账 | `test_44_monthly_close.py` | 盘点统计与主单据金额口径、阻断与提示项、封账/解封/重封计数与留痕、损坏回退与原子写、已封账月份排除模板命中、状态变更/报销包/一键清单守卫、按月导出守卫、封账不改写 invoices.json、A4 汇总转义与无外链、CSV、HTTP 全链路与授权门顺序、前端绑定与词条、静态安全 |
-| 开发工具 | `test_46_sync_docs.py` | docs/ 同步脚本 `--dry-run` 清单输出（待覆盖清单带大小对比、一致跳过、本地私有文件不进清单不触碰）、dry-run 绝不写入、非交互无 --yes 拒绝且不写入；被测对象为仓库根 `scripts/sync_docs_to_wedoc.py`，目标目录用临时目录 |
+| 开发工具 | `test_46_sync_docs.py` | docs/ 同步脚本 `--dry-run` 清单输出（待覆盖清单带大小对比、一致跳过、本地私有文件不进清单不触碰）、dry-run 绝不写入、非交互无 --yes 拒绝且不写入、镜像白名单（README/PRD 目标缺失也同步，标注缺失(新增)）；被测对象为仓库根 `scripts/sync_docs_to_wedoc.py`，目标目录用临时目录 |
 | 安全加固 | `test_45_security_hardening.py` | CSRF 常量时间比较、请求体 32MB 上限、POST 兜底文案收敛、内嵌脚本 JSON 转义与还原、首页占位符接线、预览 Range 白名单正则与 HTTP 行为（负数/超界/倒序回退 200 全量）、体积预算；危险确认令牌总量上限回归在 test_18 |
 
-**当前基线（2026-12-31 实测）**：通过 669 / 失败 0 / 错误 0 / 跳过 0（175.3s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：通过 670 / 失败 0 / 错误 0 / 跳过 0（161.2s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

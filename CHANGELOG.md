@@ -10,6 +10,11 @@
 ## [1.23.1] - 2026-12-31
 
 ### 钩子全链路验证发布（2026-12-31）
+### 工具：同步脚本镜像白名单——README 与 PRD 纳入同步（2026-12-31）
+
+- `scripts/sync_docs_to_wedoc.py`：新增 MIRROR 镜像白名单（`README.md`、`docs/PRD.md` → 目标同名），白名单文件无论目标是否存在都同步——README 在仓库根不在 docs/，同名规则够不着；PRD 首次也要能创建。白名单源文件在 docs/ 同名循环里跳过避免重复列出；目标缺失时清单标注「缺失(新增)」；源文件缺失打印 WARN 跳过。
+- `web-manager/tests/test_46_sync_docs.py` 新增 1 例：空目标目录下白名单文件进 dry-run 清单且不写入；`--yes` 后创建且与仓库源逐字节一致。
+- 口径：全量 669 → 670 例（161.2s，0 失败/0 错误/0 跳过）；README / PRD / SYSTEM_DESIGN 测试口径同步 670 / 161.2s，SD test_46 行补镜像白名单描述。
 ### 测试：同步脚本 --dry-run 专项用例（2026-12-31）
 
 - `web-manager/tests/test_46_sync_docs.py`（新增 4 例）：全部一致报「待覆盖 0 / 无事可做」exit 0；差异文件进清单且带「仓库版大小 → 目标大小」人读对比、dry-run 绝不写入（逐字节比对）；目标目录本地私有文件不同名不进清单不触碰；非交互无 `--yes` 拒绝 exit 1 且不写入。被测对象为仓库根 `scripts/sync_docs_to_wedoc.py`（importlib 按路径加载），目标目录一律临时目录，不碰真实 `D:/wedoc`。

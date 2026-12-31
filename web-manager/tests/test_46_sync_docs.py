@@ -40,12 +40,14 @@ def run_sync(argv, stdin_tty=False):
 
 
 def fresh_target(tmp, copy_all=True):
-    """建临时目标目录；copy_all 时把 docs/ 全部文件原样复制进去。"""
+    """建临时目标目录；copy_all 时把 docs/ 全部文件与镜像白名单文件原样复制进去。"""
     t = Path(tmp)
     if copy_all:
         for f in DOCS.iterdir():
-            if f.is_file():
+            if f.is_file() and f.name not in sd._MIRROR_NAMES:
                 shutil.copy2(f, t / f.name)
+        for rel, tname in sd.MIRROR.items():
+            shutil.copy2(REPO / rel, t / tname)
     return t
 
 
@@ -100,6 +102,24 @@ class TestDryRun(unittest.TestCase):
         self.assertIn("非交互", out)
         self.assertIn("--yes", out)
         self.assertEqual(dst.read_bytes(), dirty_bytes)
+
+    def test_mirror_whitelist_syncs_even_if_missing(self):
+        """白名单文件目标缺失也进清单（标注缺失/新增）：dry-run 不写，--yes 创建且逐字节一致。"""
+        with tempfile.TemporaryDirectory() as tmp:  # 独立空目标目录，与 setUp 的隔离
+            t = fresh_target(tmp, copy_all=False)
+            rc, out = run_sync(["--dry-run", "--target", str(t)])
+            self.assertEqual(rc, 0)
+            self.assertIn("待覆盖 %d 个文件" % len(sd.MIRROR), out)
+            for tname in sd.MIRROR.values():
+                self.assertIn(tname, out)
+            self.assertIn("缺失(新增)", out)
+            self.assertEqual(list(t.iterdir()), [], "dry-run 绝不写入")
+            # --yes 放行后创建，且与仓库源逐字节一致
+            rc, out = run_sync(["--yes", "--target", str(t)])
+            self.assertEqual(rc, 0)
+            for rel, tname in sd.MIRROR.items():
+                self.assertEqual((t / tname).read_bytes(), (REPO / rel).read_bytes())
+            self.assertIn("缺失", out)
 
 
 if __name__ == "__main__":
