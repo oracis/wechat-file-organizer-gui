@@ -85,7 +85,7 @@ import manager_ui
 from i18n import t
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.23.0"
+APP_VERSION = "1.23.1"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
