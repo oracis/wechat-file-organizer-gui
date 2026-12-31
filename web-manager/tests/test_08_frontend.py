@@ -136,7 +136,9 @@ class TestApiCoverage(unittest.TestCase):
     def test_frontend_calls_have_backend_routes(self):
         calls = set(re.findall(r"(?:api|post)\('(/api/[a-z/]+)", HTML))
         src = open(os.path.join(BASE, "wechat_manager.py"), encoding="utf-8").read()
+        tpl_src = open(os.path.join(BASE, "reimburse_templates.py"), encoding="utf-8").read()
         routes = set(re.findall(r'path == "(/api/[a-z/]+)"', src))
+        routes |= set(re.findall(r'"(/api/[a-z/]+)"', tpl_src))
         self.assertEqual(sorted(calls - routes), [], "前端调用了不存在的接口")
 
     def test_known_routes_present(self):

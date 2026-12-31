@@ -33,7 +33,7 @@ PATH_ATTRS = (
     "BACKUP_TASKS_INDEX", "PORTABLE_IMPORTS_INDEX", "SHARE_FILES_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
     "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
-    "ARCHIVE_LOG_PATH", "ALIASES_PATH",
+    "ARCHIVE_LOG_PATH", "ALIASES_PATH", "TPL_PATH", "EXC_PATH",
 )
 
 # 导入时的初始任务状态，用于每个用例前重置
@@ -86,6 +86,8 @@ class Sandbox:
             "TOKEN_PATH": os.path.join(self.state, "web.token"),
             "ARCHIVE_LOG_PATH": os.path.join(self.state, "archive_log.jsonl"),
             "ALIASES_PATH": os.path.join(self.state, "aliases.json"),
+            "TPL_PATH": os.path.join(self.state, "reimburse_templates.json"),
+            "EXC_PATH": os.path.join(self.state, "reimburse_exceptions.json"),
         }
         for name, value in mapping.items():
             self._attr_backup[name] = getattr(m, name)

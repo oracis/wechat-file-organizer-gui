@@ -11,6 +11,23 @@
 
 本轮改动集中在随包的 Web 管理器（`web-manager/`）与技能包 CLI；v2.9 起桌面 GUI 新增「打开完整管理器」入口（版本升至 1.19.0）。
 
+### 事项模板第三刀：导出注入提交口径与输出偏好（2026-12-31）
+- `reimburse_templates.py` 新增 `render_placeholders()`（中英占位符白名单）、`submission_of()` / `submission_from_id()` / `submission_text()` / `encrypt_pref_error()`，并在 `api_preview()` 返回 `submission`；`TPL_STRINGS` 增第三刀双语词条，同时托管主模块 6 条长说明词条以守住 `test_19` 的 250000 字符上限（迁移后内容不变，主模块余量 657 字符）。
+- `invoice.py` 的 `reimburse_groups()` 支持 `attach_mode="manual"`（仅保留显式 `attach_to` 附单），`to_print_html()` 与 `to_xlsx()` 支持可选 `submission`（打印页「提交口径」区块、对账表新增「提交口径」Sheet，全量 HTML/XML 与公式注入转义）；`wechat_manager.py` 的 `invoice_pack()` 与 `reimburse_checklist()` 接收可选 `template_id`，由模板重算口径后注入包内 `提交口径.txt`、打印页与对账表，并在分享历史与报告中记 `template` 字段供月度封账汇总；模板设加密偏好而密码不足 6 位时返回 `warning_code="encrypt_pref"` 拒绝明文降级。
+- `web_ui.py` 在模板编辑器补备注模板、标题模板与 4 个输出偏好复选框，校验条补提交口径摘要；`web_app_v2.py` 套用后预填报销包弹窗并透传 `template_id`，导出请求按勾选集与模板候选交集决定是否带口径；`test_28_tp4_lp1_ae1.py` 更新 `JS_V2_SHA256` 为 `aad79b9e...`。
+- 理由与证据：把「套用模板」真正接到「交差」上，第二次使用无需重填抬头、费用归属与输出偏好；后端仅按 `template_id` 重算口径，不信任前端任意字段，沿用原归档根、受保护微信源与 `_guard_input` 安全门，不回写单据状态、不扩大授权根。`test_43_reimburse_templates.py` 由 12 例扩至 18 例；全量 **640 例通过，0 失败 / 0 错误 / 0 跳过**（149.432s，总耗时 150.6s），11 个共享模块双端逐字节一致。月度封账留待实现，详见 `docs/PRD.md` §9 与 `docs/SYSTEM_DESIGN.md` §3.3.1。
+
+### 事项模板第二刀：套用结果页校验条与例外放行留痕（2026-12-31）
+- `reimburse_templates.py` 新增 `EXC_PATH` 例外放行留痕原子读写、原因与路径归属安全门、路径交集匹配、`exception_html()` 独立 A4 说明页；`match_candidates()` 补同口径疑似重复与需人工核对统计，`template_check()` 输出 `need_attention`，`preview_template()` 附带相关例外留痕；`ROUTES` 白名单统一派发 7 条模板 API。
+- `wechat_manager.py` 把模板 GET/POST 路由合并为 `startswith` 统一派发（控制源码在 `test_19` 的 250000 字符上限内），新增 `EXC_PATH` 与 `GET /api/reimburse/templates/exceptions`、`POST /api/reimburse/templates/exception`；例外说明随 `reimburse_checklist()` 的 A4 清单 HTML 与 `invoice_pack()` 的打印页及包内 `例外放行说明.html` 输出，`invoice.to_print_html()` 新增可选 `exceptions` 参数并全量转义。
+- `web_ui.py` 在内容检索页增校验条 DOM，`web_app_v2.py` 的 `_JS_V2_P10` 增 `tplRenderCheck()` / `tplSaveException()` 与 10 条双语词条；`sandbox.py` 补 `EXC_PATH` 重定向，`test_08_frontend.py` 路由提取兼容统一派发，`test_28_tp4_lp1_ae1.py` 更新 `JS_V2_SHA256`。
+- 理由与证据：把「缺件仍要提交」从静默提示变成有原因、有路径、有时间的显式留痕并随交付附带，不改写单据状态、不扩大授权根。`test_43_reimburse_templates.py` 由 7 例扩至 12 例；全量 **634 例通过，0 失败 / 0 错误 / 0 跳过**（172.298s，总耗时 173.5s），11 个共享模块双端逐字节一致。第三刀（导出注入提交口径与输出偏好）与月度封账留待实现，详见 `docs/PRD.md` §9 与 `docs/SYSTEM_DESIGN.md` §3.3.1。
+
+### 事项模板第一刀：口径存取、命中计算与套用预览（2026-12-31）
+- 新增 `web-manager/reimburse_templates.py`（488 行，纯标准库，双端逐字节一致）：模板字段白名单清洗与校验、默认三个停用示例模板、`TPL_PATH` 原子读写（损坏/非法 fail-safe）、命中 AND 过滤（固定排除已提交/已报销/不报销/重复/撤销）、必备单据计数校验、口径过宽提示、套用预览与列表汇总；`TPL_STRINGS` 集中承载模板前端词条，由 `wechat_manager.V2_STRINGS.update()` 合并，避免主模块触及 `test_19` 的 250000 字符上限。
+- `wechat_manager.py` 新增 `TPL_PATH` 与 5 个 API：`GET /api/reimburse/templates`、`GET /api/reimburse/templates/preview?id=`、`POST /api/reimburse/templates/save|delete|toggle`，均位于 `guard()` / `guard(need_token=True)` 之后；`web_ui.py` 在内容检索页增「事项模板」区与编辑器弹窗，`web_app_v2.py` 新增 `_JS_V2_P10` 段实现列表渲染、字段回填、启停/复制/删除与套用后填入现有 `CSEL` 勾选集。
+- 理由与证据：把一次报销事项的归类口径与必备单据固化复用，减少每月重复挑单；模板只给建议与校验、不自动决定业务归属，不改单据台账、不扩大授权根、不动现有导出流程。新增 `web-manager/tests/test_43_reimburse_templates.py` 7 例，同步 `sandbox.py` 路径重定向与 `test_28_tp4_lp1_ae1.py` 的 `JS_V2_SHA256`；全量 **629 例通过，0 失败 / 0 错误 / 0 跳过**（158.073s，总耗时 159.0s），11 个共享模块双端逐字节一致。第二刀见下条；第三刀（导出注入提交口径与输出偏好）与月度封账留待实现，详见 `docs/PRD.md` §9 与 `docs/SYSTEM_DESIGN.md` §3.3.1。
+
 ### 桌面 GUI v1.22.0：随包 Web 管理器同步 P2-3 并重新打包 exe
 - `main.py`：`APP_VERSION` 由 `1.21.0` 升至 `1.22.0`，顶部版本说明补 v1.22.0 条目；`README.md` macOS 手动打包命令的 `pkgbuild --version` 同步至 `1.22.0`。理由是把 P2-3「检索即报销」及勾选优化/一键导出清单随单 exe 交付，并让更新检查能识别新版本，GUI 功能本身无变化。
 - 重新打包 `dist/WeChatFileOrganizer.exe`（22,539,386 B，SHA-256 `bce1be643969a36ae41d983cc06a8f94520fdfa64017f0ebb688826cb26a8a4e`，PyInstaller 6.22.3 / `--onefile --windowed`，`--add-data "web-manager;web-manager"` + `--paths "web-manager"` + `--hidden-import wechat_manager,pyzipper,http.server,webbrowser`）；核验 CArchive 内嵌 `web-manager/` 全部 **56 个 .py 源文件与仓库逐字节一致**（含 P2-3 改动的 `wechat_manager.py`、`web_ui.py`、`web_app_v2.py`），主脚本字节码含 `1.22.0`，`PYZ.pyz` 含 316 个模块（含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`）。打包临时 `WeChatFileOrganizer.spec` 与 `build/work` 已清理，仅保留 `build/venv` 与最终产物。

@@ -40,6 +40,7 @@ import invoice  # v2.7 发票识别与金额提取（纯标准库）
 import share  # v2.8 打包分享：标准库 zipfile，可选 pyzipper AES 增强
 import alias  # v2.12 联系人/项目别名映射与可解释归属线索（纯标准库）
 import pathguard  # v2.12.1 实现级路径边界守卫（纯标准库）
+import reimburse_templates
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
@@ -86,6 +87,9 @@ _VAULT_SESSION = {"root": None, "obj": None}   # 按 VAULT_DIR 缓存会话，�
 INVOICE_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer", "invoices.json")
 INVOICE_LOCK = threading.Lock()
 INVOICE_FILE_LOCK = threading.Lock()
+TPL_PATH = os.path.join(os.path.expanduser("~"),
+                                       ".wechat_file_organizer", "reimburse_templates.json")
+EXC_PATH = reimburse_templates.exc_path_of(TPL_PATH)
 # v2.11 归档来源台账：记录每次归档与其撤销，形成可追溯的状态回退链
 ARCHIVE_LOG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer",
                                 "archive_log.jsonl")
@@ -1923,7 +1927,7 @@ def invoice_status(paths, status, note="", group=None, attach_to=None):
 
 def invoice_pack(paths=None, month="", title="", password="",
                  include_csv=True, mark_submitted=False, event="",
-                 include_print_html=True, include_xlsx=True):
+                 include_print_html=True, include_xlsx=True, template_id=""):
     """一键报销包：原件 + 台账 CSV + A4 打印页 + 多 Sheet 对账表打成单个 ZIP（可 AES 加密）。
 
     paths 为空时自动挑「待报销、非重复、有金额」的发票；指定 month 时只挑该月。
@@ -1960,6 +1964,12 @@ def invoice_pack(paths=None, month="", title="", password="",
              and _guard_input(x["path"])[0]]
     if not valid:
         return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
+    submission = reimburse_templates.submission_from_id(template_id, TPL_PATH, valid)
+    if submission == {}:
+        return {"ok": False, "error": "未找到该模板", "n": 0}
+    enc_err = reimburse_templates.encrypt_pref_error(submission, password)
+    if enc_err:
+        return {"ok": False, "error": enc_err, "n": 0, "warning_code": "encrypt_pref"}
     truncated = len(valid) > 500
     if truncated:
         valid = valid[:500]
@@ -1989,13 +1999,25 @@ def invoice_pack(paths=None, month="", title="", password="",
     if include_csv:
         csv_text = invoice.to_ledger_csv(valid)
         extras.append({"name": "报销台账.csv", "data": csv_text.encode("utf-8")})
-    groups = invoice.reimburse_groups(valid, event=event)
+    groups = invoice.reimburse_groups(
+        valid, event=event,
+        attach_mode=(submission or {}).get("attach_mode", "auto"))
+    excs = reimburse_templates.matching_exceptions(
+        reimburse_templates.load_exceptions(EXC_PATH), [x["path"] for x in valid])
     if include_print_html:
-        html_text = invoice.to_print_html(valid, title=title or "报销事项汇总", event=event)
+        html_text = invoice.to_print_html(valid, title=title or "报销事项汇总",
+                                          event=event, exceptions=excs,
+                                          submission=submission)
         extras.append({"name": "报销事项汇总打印页.html", "data": html_text.encode("utf-8")})
+    if submission:
+        extras.append({"name": "提交口径.txt",
+                       "data": reimburse_templates.submission_text(submission).encode("utf-8")})
+    if excs:
+        extras.append({"name": "例外放行说明.html",
+                       "data": reimburse_templates.exception_html(excs).encode("utf-8")})
     if include_xlsx:
         extras.append({"name": "报销对账表.xlsx", "data": invoice.to_xlsx(
-            valid, title=title or "报销对账表", event=event)})
+            valid, title=title or "报销对账表", event=event, submission=submission)})
 
     res = share.build_zip(src_paths, out_path, names=names, rels=rels,
                           password=password, extras=extras)
@@ -2006,6 +2028,7 @@ def invoice_pack(paths=None, month="", title="", password="",
     res["csv"] = bool(include_csv)
     res["print_html"] = bool(include_print_html)
     res["xlsx"] = bool(include_xlsx)
+    res["submission"] = submission
     if res.get("ok"):
         _remember_share_file(res.get("path") or out_path)
         _share_history_add({
@@ -2015,6 +2038,7 @@ def invoice_pack(paths=None, month="", title="", password="",
             "n": res.get("n", 0), "bytes": res.get("bytes", 0),
             "encrypted": bool(res.get("encrypted")),
             "dest": dest, "kind": "reimbursement", "month": month,
+            "template": (submission or {}).get("template_name", ""),
         })
         write_report("reimbursement_pack",
                      [{"path": x["path"], "size": x.get("size", 0)} for x in res["files"]],
@@ -2022,7 +2046,8 @@ def invoice_pack(paths=None, month="", title="", password="",
                      {"zip": out_path, "encrypted": res["encrypted"],
                       "month": month, "csv": bool(include_csv),
                       "event": res["event"], "groups": len(groups),
-                      "print_html": bool(include_print_html), "xlsx": bool(include_xlsx)})
+                      "print_html": bool(include_print_html), "xlsx": bool(include_xlsx),
+                      "template": (submission or {}).get("template_name", "")})
         track_event("reimbursement_pack", n=res["n"], bytes=res["bytes"],
                     encrypted=bool(res["encrypted"]), month=month,
                     groups=len(groups))
@@ -2032,7 +2057,7 @@ def invoice_pack(paths=None, month="", title="", password="",
     return res
 
 
-def reimburse_checklist(paths, event="", fmt="html"):
+def reimburse_checklist(paths, event="", fmt="html", template_id=""):
     """勾选单据的一键报销清单（不含原件）：A4 打印 HTML 或台账 CSV。
 
     只接受台账中存在、位于归档目录内且通过当前授权的副本；金额口径与
@@ -2056,13 +2081,21 @@ def reimburse_checklist(paths, event="", fmt="html"):
              and _guard_input(x["path"])[0]]
     if not valid:
         return {"ok": False, "error": _v2t("v2.inv_pack_no_valid"), "n": 0}
-    groups = invoice.reimburse_groups(valid, event=event)
+    submission = reimburse_templates.submission_from_id(template_id, TPL_PATH, valid)
+    if submission == {}:
+        return {"ok": False, "error": "未找到该模板", "n": 0}
+    groups = invoice.reimburse_groups(
+        valid, event=event,
+        attach_mode=(submission or {}).get("attach_mode", "auto"))
+    excs = reimburse_templates.matching_exceptions(
+        reimburse_templates.load_exceptions(EXC_PATH), [x["path"] for x in valid])
     if fmt == "csv":
         content = invoice.to_ledger_csv(valid)
         content_type = "text/csv; charset=utf-8"
         ext = "csv"
     else:
-        content = invoice.to_print_html(valid, title="报销清单", event=event)
+        content = invoice.to_print_html(valid, title="报销清单", event=event,
+                                        exceptions=excs, submission=submission)
         content_type = "text/html; charset=utf-8"
         ext = "html"
     return {
@@ -2071,6 +2104,7 @@ def reimburse_checklist(paths, event="", fmt="html"):
         "amount": round(sum(g.get("amount") or 0 for g in groups), 2),
         "attachment_amount": round(sum(g.get("attachment_amount") or 0 for g in groups), 2),
         "content": content, "content_type": content_type,
+        "submission": submission,
         "filename": "reimburse-checklist-%s.%s" % (
             datetime.now().strftime("%Y%m%d-%H%M%S"), ext),
     }
@@ -4857,7 +4891,6 @@ V2_STRINGS = {
     "v2.share_bad_path": {"zh": "只能删除分享目录或分享历史中的 ZIP 文件", "en": "Only ZIP files in the share folder or share history can be deleted"},
     "v2.share_no_valid": {"zh": "没有可打包的已整理文件", "en": "No organized files available to pack"},
     "v2.share_err_read": {"zh": "读取文件信息失败", "en": "Failed to read file information"},
-    "v2.share_pwd_tip": {"zh": "AES 加密包；密码不会保存，请务必牢记，收件人需用 7-Zip / WinRAR 等支持 AES 的工具解压。加密组件缺失时会直接报错，不会生成无密码包。", "en": "AES-encrypted ZIP; the password is not stored, so keep it safe. Recipients need an AES-capable tool such as 7-Zip or WinRAR. If the encryption component is missing, creation fails and never falls back to an unencrypted ZIP."},
     "v2.share_pv": {"zh": "将打包 {n} 个文件", "en": "Will pack {n} file(s)"},
     "v2.share_start": {"zh": "开始打包", "en": "Create ZIP"},
     "v2.share_done": {"zh": "已打包 {n} 个文件", "en": "Packed {n} file(s)"},
@@ -4865,7 +4898,6 @@ V2_STRINGS = {
     "v2.share_locate_q": {"zh": "打包完成，是否打开所在文件夹？", "en": "ZIP created. Open its folder?"},
     "v2.share_empty_cat": {"zh": "该分类没有可打包的已整理文件", "en": "No organized files in this category to pack"},
     "v2.tab_rules": {"zh": "归档规则", "en": "Rules"},
-    "v2.rule_intro": {"zh": "按发送人 / 群名、文件类型、时间条件把微信接收文件归档到指定子目录；只复制副本，不改动源文件。仅当用户手动勾选「扫描后执行」时，才会按该规则复制副本。", "en": "Archive received WeChat files into subfolders by sender/group, file type and date. Only copies are made; source files stay untouched. Optional post-scan copy rules run only when explicitly enabled by the user."},
     "v2.rule_dest": {"zh": "归档位置", "en": "Archive location"},
     "v2.rule_new": {"zh": "新建规则", "en": "New rule"},
     "v2.rule_edit": {"zh": "编辑规则", "en": "Edit rule"},
@@ -4910,7 +4942,6 @@ V2_STRINGS = {
     "v2.rule_deleted": {"zh": "规则已删除", "en": "Rule deleted"},
     # ---- v2.6 加密保险箱 ----
     "v2.tab_vault": {"zh": "加密保险箱", "en": "Secure Vault"},
-    "v2.vault_intro": {"zh": "用密码把敏感文件加密存到本地保险箱。密码不落盘，密钥仅驻留内存；锁定后磁盘上无明文文件名。只处理归档副本，不改动源文件。", "en": "Encrypt sensitive files into a local vault with a password. The password is never stored and the key lives only in memory; when locked, no plaintext filenames remain on disk. Only archive copies are used; source files are untouched."},
     "v2.vault_status": {"zh": "状态", "en": "Status"},
     "v2.vault_uninitialized": {"zh": "未创建 · 请设置密码", "en": "Not created · set a password"},
     "v2.vault_locked": {"zh": "已锁定", "en": "Locked"},
@@ -4941,7 +4972,6 @@ V2_STRINGS = {
     "v2.vault_init_warn": {"zh": "密码不会保存，忘记后无法恢复；创建时需输入两次确认。", "en": "The password is never stored and cannot be recovered if forgotten; enter it twice when creating the vault."},
     # v2.7 发票识别
     "v2.inv_title": {"zh": "财务单据台账与一键报销包", "en": "Finance document ledger & one-click reimbursement pack"},
-    "v2.inv_hint": {"zh": "扫描归档副本，自动识别发票、银行回单、合同与对账单，提取金额、日期、业务编号与往来单位；按业务键查重、按月与往来方汇总，可一键打包成报销包。只读取副本，不动源文件。", "en": "Scan archived copies to detect invoices, bank receipts, contracts and statements, extracting amount, date, business number and parties. Deduplicate by business key, summarize by month/party, and pack a reimbursement ZIP. Read-only; source files are untouched."},
     "v2.inv_scan": {"zh": "扫描单据", "en": "Scan documents"},
     "v2.inv_report": {"zh": "导出识别 CSV", "en": "Export scan CSV"},
     "v2.inv_clear": {"zh": "清空结果", "en": "Clear results"},
@@ -5016,7 +5046,6 @@ V2_STRINGS = {
     "v2.undo_row": {"zh": "撤销", "en": "Undo"},
     "v2.undo_done": {"zh": "已撤销 {n} 条归档，可在回收站恢复", "en": "Undid {n} archive record(s); restore from the Recycle Bin"},
     "v2.undo_only_archive": {"zh": "只能撤销归档目录内的副本，微信源文件不受影响", "en": "Only archived copies can be undone; WeChat source files are untouched"},
-    "v2.undo_confirm": {"zh": "确定撤销选中的 {n} 条归档？\n\n归档副本将移入应用回收站（可恢复），台账状态回退并留痕；微信源文件不受影响。\n{list}", "en": "Undo {n} archive record(s)?\n\nArchived copies move to the app Recycle Bin (restorable), ledger status rolls back with an audit trail; WeChat source files are untouched.\n{list}"},
     "v2.inv_doc_type": {"zh": "单据类型", "en": "Document type"},
     "v2.inv_doc_type_all": {"zh": "全部单据", "en": "All document types"},
     "v2.inv_biz_no": {"zh": "业务编号", "en": "Business no."},
@@ -5030,7 +5059,6 @@ V2_STRINGS = {
     "v2.dt_other": {"zh": "其他", "en": "Other"},
     # v2.12 联系人/项目别名映射与可解释线索
     "v2.alias_title": {"zh": "归属别名映射", "en": "Attribution alias mapping"},
-    "v2.alias_intro": {"zh": "把联系人/群名、项目及其别名保存在本地，用于解释「发送人/项目」线索；不读取微信加密数据库，置信度仅供人工核对。", "en": "Store contacts, groups, projects and their aliases locally to explain sender/project clues. We never read the encrypted WeChat database; confidence is only a hint for manual review."},
     "v2.alias_hint": {"zh": "别名词至少 2 个字符，多个用逗号分隔；匹配基于文件名与落盘路径，绝不读取聊天数据库。", "en": "Each alias needs at least 2 characters; separate multiple aliases with commas. Matching uses filenames and paths only, never the chat database."},
     "v2.alias_new": {"zh": "新建映射", "en": "New mapping"},
     "v2.alias_edit": {"zh": "编辑", "en": "Edit"},
@@ -5064,6 +5092,7 @@ V2_STRINGS = {
     "v2.clue_ev_conflict": {"zh": "多条线索冲突，未自动确定归属", "en": "Conflicting clues; attribution not auto-decided"},
     "v2.clue_ev_unknown": {"zh": "无来源线索（不读取微信加密数据库）", "en": "No source clue (encrypted WeChat database is never read)"},
 }
+V2_STRINGS.update(reimburse_templates.TPL_STRINGS)
 
 
 def _v2t(key, **kwargs):
@@ -5316,6 +5345,9 @@ class Handler(_BaseHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if path.startswith("/api/reimburse/templates"):
+            return self.send_json(reimburse_templates.api_dispatch(
+                "GET", path, qs, TPL_PATH, EXC_PATH, load_invoices))
         if path == "/api/rules/list":
             return self.send_json({"items": rules_list(), "dest": dest_dir()})
         if path == "/api/rules/preview":
@@ -5768,11 +5800,13 @@ class Handler(_BaseHandler):
                 mark_submitted=bool(data.get("mark_submitted", False)),
                 event=str(data.get("event", "")),
                 include_print_html=bool(data.get("include_print_html", True)),
-                include_xlsx=bool(data.get("include_xlsx", True))))
+                include_xlsx=bool(data.get("include_xlsx", True)),
+                template_id=str(data.get("template_id", ""))))
         if path == "/api/invoice/checklist":
             res = reimburse_checklist(
                 data.get("paths"), event=str(data.get("event", "")),
-                fmt=str(data.get("format", "html")))
+                fmt=str(data.get("format", "html")),
+                template_id=str(data.get("template_id", "")))
             if not res.get("ok"):
                 return self.send_json(res)
             content = res["content"].encode("utf-8")
@@ -5785,6 +5819,9 @@ class Handler(_BaseHandler):
             self.end_headers()
             self.wfile.write(content)
             return
+        if path.startswith("/api/reimburse/templates/"):
+            return self.send_json(reimburse_templates.api_dispatch(
+                "POST", path, data, TPL_PATH, EXC_PATH, load_invoices))
         if path == "/api/apply":
             # v2.12.4：源与目标均强制 realpath 授权，拒绝任意外部文件与符号链接逃逸
             raw_paths = [p for p in data.get("paths", []) if isinstance(p, str)]

@@ -808,7 +808,7 @@ def _amount_num(v):
         return 0.0
 
 
-def reimburse_groups(records, event=""):
+def reimburse_groups(records, event="", attach_mode="auto"):
     """按报销事项分组并标注附单关联。纯计算，不猜测业务归属。
 
     分组键优先级：
@@ -818,8 +818,8 @@ def reimburse_groups(records, event=""):
 
     附单关联优先级：
       1) 单据显式 attach_to（目标条目的 path 或 biz_key，须能在同一批条目中唯一命中）；
-      2) 同组内非发票类单据（银行回单/对账单/报销附件/合同/其他）作为「同事项随附」，
-         关联到组内主单据（置信度最高、金额最大的发票）；
+      2) attach_mode != "manual" 时，同组内非发票类单据（银行回单/对账单/报销附件/合同/其他）
+         作为「同事项随附」关联到组内主单据（置信度最高、金额最大的发票）；
       3) 其余为主单据，金额只合计主单据，附单金额不重复计入合计。
     """
     led = ledger(records)
@@ -879,7 +879,8 @@ def reimburse_groups(records, event=""):
                     y["attach_reason"] = "手动关联"
                 elif hit is not None:
                     y["attach_reason"] = "手动关联目标无效（自关联）"
-            elif y["doc_type"] != "invoice" and anchor_path and y.get("path") != anchor_path:
+            elif attach_mode != "manual" and y["doc_type"] != "invoice" \
+                    and anchor_path and y.get("path") != anchor_path:
                 y["role"] = "attachment"
                 y["attached_to"] = anchor_path
                 y["attach_reason"] = "同事项随附（非发票单据）"
@@ -902,9 +903,15 @@ def reimburse_groups(records, event=""):
     return out
 
 
-def to_print_html(records, title="", event=""):
-    """生成单文件 A4 纵向打印页（无外链、无脚本），浏览器打印即可另存 PDF。"""
-    groups = reimburse_groups(records, event=event)
+def to_print_html(records, title="", event="", exceptions=None, submission=None):
+    """生成单文件 A4 纵向打印页（无外链、无脚本），浏览器打印即可另存 PDF。
+
+    exceptions 为可选的例外放行留痕列表；submission 为可选的模板提交口径
+    （抬头、费用归属、备注、模板名），仅在非空时附加对应区块，
+    不改变既有打印页结构与金额口径。
+    """
+    groups = reimburse_groups(records, event=event,
+                              attach_mode=(submission or {}).get("attach_mode", "auto"))
     head_title = _clean_group(title, 60) or "报销事项汇总"
     unified = _clean_group(event)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -936,6 +943,8 @@ def to_print_html(records, title="", event=""):
         ".num{text-align:right;font-variant-numeric:tabular-nums}"
         ".sub{text-align:right;font-weight:600;color:#16365c}"
         ".small{font-size:10px;color:#64748b}"
+        ".subm{background:#f5f8fd;border:1px solid #c7d8f5;padding:7px 10px;"
+        "margin-bottom:12px;border-radius:4px;color:#1f3864}"
         ".sign{margin-top:22px;display:flex;gap:32px;page-break-inside:avoid}"
         ".sign div{flex:1;border-top:1px solid #94a3b8;padding-top:6px}"
         "@media print{.noprint{display:none}}",
@@ -952,6 +961,15 @@ def to_print_html(records, title="", event=""):
         "<span>单据数：<b>%d</b></span><span>附单：<b>%d</b></span>"
         "<span>报销合计：<b>¥%.2f</b></span></div>" % (len(groups), n_doc, n_att, total),
     ]
+    if submission:
+        rows = []
+        for label, key in (("事项模板", "template_name"), ("固定抬头", "buyer"),
+                           ("费用归属", "project"), ("备注口径", "note")):
+            val = str(submission.get(key) or "").strip()
+            if val:
+                rows.append("<div>%s：%s</div>" % (label, _html_safe(val)))
+        if rows:
+            parts.append("<div class=\"subm\"><b>提交口径</b>%s</div>" % "".join(rows))
     for idx, g in enumerate(groups, 1):
         parts.append("<h2>%d. %s</h2>" % (idx, _html_safe(g["name"])))
         parts.append("<div class=\"gmeta\">%s｜单据 %d 份（主单据 %d / 附单 %d）｜"
@@ -994,6 +1012,23 @@ def to_print_html(records, title="", event=""):
         parts.append("</tbody></table><div class=\"sub\">事项小计：¥%.2f</div>" % g["amount"])
     parts.append("<div class=\"sum\"><span>报销总合计：<b>¥%.2f</b></span>"
                  "<span>共 %d 个事项 / %d 份单据</span></div>" % (total, len(groups), n_doc))
+    if exceptions:
+        parts.append("<h2>例外放行说明</h2>")
+        parts.append("<div class=\"gmeta\">以下为例外放行留痕；缺件或异常仅作提示，"
+                     "由用户显式登记原因后随本次交付附带，不改写单据状态。</div>")
+        parts.append("<table><thead><tr><th>#</th><th>事项模板</th><th>缺件 / 异常</th>"
+                     "<th>放行原因</th><th>登记时间</th><th>涉及份数</th></tr></thead><tbody>")
+        for i, e in enumerate(exceptions, 1):
+            missing = "、".join(str(x) for x in (e.get("missing") or [])
+                               if isinstance(x, str)) if isinstance(e.get("missing"), list) \
+                else str(e.get("missing") or "")
+            parts.append("<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td>"
+                         "<td>%s</td><td>%d</td></tr>" % (
+                             i, _html_safe(e.get("template_name") or ""),
+                             _html_safe(missing), _html_safe(e.get("reason") or ""),
+                             _html_safe(e.get("created_at") or ""),
+                             len(e.get("paths") or [])))
+        parts.append("</tbody></table>")
     parts.append("<div class=\"sign\"><div>报销人签字：</div><div>部门负责人：</div>"
                  "<div>财务审核：</div><div>日期：　　年　月　日</div></div>")
     parts.append("</body></html>")
@@ -1032,15 +1067,16 @@ def _xlsx_sheet(headers, rows, widths=None, num_cols=()):
     return "".join(buf).encode("utf-8")
 
 
-def to_xlsx(records, title="", event=""):
+def to_xlsx(records, title="", event="", submission=None):
     """用纯标准库 zipfile + OOXML 生成多 Sheet 对账表（无第三方依赖）。
 
-    Sheet：事项汇总 / 单据明细 / 按月汇总 / 查重提示。
+    Sheet：事项汇总 / 单据明细 / 按月汇总 / 查重提示；带模板提交口径时追加「提交口径」。
     文本单元格一律 inlineStr 并做公式注入转义，金额列写数值（0.00 格式）。
     """
     import io
     import zipfile
-    groups = reimburse_groups(records, event=event)
+    groups = reimburse_groups(records, event=event,
+                              attach_mode=(submission or {}).get("attach_mode", "auto"))
     led = ledger(records)
     name_of = {x.get("path", ""): (x.get("name") or _basename(x.get("path", "")))
                for x in led["items"]}
@@ -1078,6 +1114,14 @@ def to_xlsx(records, title="", event=""):
         ("查重提示", ["业务键", "单据类型", "业务编号", "数量", "最大金额(元)",
                       "疑似重复金额(元)"], s4, [30, 12, 22, 8, 16, 20], (5, 6)),
     ]
+    if submission:
+        s5 = [[label, str(submission.get(key) or "")]
+              for label, key in (("事项模板", "template_name"), ("固定抬头", "buyer"),
+                                 ("费用归属", "project"), ("备注口径", "note"),
+                                 ("附单关联", "attach_mode"), ("月份", "month"))
+              if str(submission.get(key) or "").strip()]
+        if s5:
+            sheets.append(("提交口径", ["口径项", "内容"], s5, [20, 70], ()))
     # Excel 工作表名长度上限 31 且禁止 []:*?/\
     clean = lambda s: re.sub(r"[\[\]:*?/\\]", "_", str(s or ""))[:31] or "Sheet"
     used, names = set(), []
