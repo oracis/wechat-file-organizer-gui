@@ -3,9 +3,9 @@
 | 项 | 内容 |
 |---|---|
 | 文档版本 | v1.0（按现状回填） |
-| 日期 | 2026-12-31 |
+| 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.23.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）增强（713 例全量测试）** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车、P2-3 检索即报销、事项模板三刀与月度封账；HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.24.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）增强（713 例全量测试）** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车、P2-3 检索即报销、事项模板三刀与月度封账；HEAD 以仓库为准） |
 | 仓库 | `oracis/wechat-file-organizer-gui`（GitHub）；技能包 `C:/Users/DELL/.workbuddy/skills/wechat-file-organizer` |
 | 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`source_dir.py`、`web-manager/`、`web_bridge.py`、713 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
 | 配套文档 | [系统设计](SYSTEM_DESIGN.md)；历史 2.12.1 ClawHub 判据对照见 `D:/wedoc/wechat-file-organizer-2.12.1-clawhub-review.md` |
@@ -56,7 +56,7 @@
 
 ## 3. 功能需求（按现状）
 
-### 3.1 桌面 GUI（v1.23.0）
+### 3.1 桌面 GUI（v1.24.0）
 
 | 编号 | 需求 | 说明 | 版本 |
 |---|---|---|---|
@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.23.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单、事项模板三刀、月度封账与 P1/P2/P3 三级安全加固）。`dist/WeChatFileOrganizer.exe` 22,641,644 B（SHA-256 `e97664d86cc5459594681175fffc727bb99eb96982b883acb27ba1b1febc4ed4`，重建会因内嵌时间戳变化，核验由 `scripts/package_tool.py` 自动执行）已完成 `--web-server` 冒烟（回环服务正常启动、未授权请求统一 401 拒绝）；核验 CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.23.0`、`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close` 与 `reimburse_templates`。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.24.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单、事项模板三刀、月度封账、P1/P2/P3 三级安全加固与 PDF 三档增强）。`dist/WeChatFileOrganizer.exe` 22,733,809 B（SHA-256 `a92133d84605b4dd4ac05045b72d9ce71a5c3ca19b0e8384a53f73e2785cbc68`，重建会因内嵌时间戳变化，核验由 `scripts/package_tool.py` 自动执行）已完成 `--web-server` 冒烟（回环服务正常启动、未授权请求统一 401 拒绝）；核验 CArchive 内嵌 `web-manager/` 全部 68 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.24.0`、`PYZ.pyz` 模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close`、`reimburse_templates`、`pdfout`、`pdfocr` 与 `v2strings`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。
