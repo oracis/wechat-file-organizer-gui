@@ -231,8 +231,8 @@ class TestExtractPdf(unittest.TestCase):
 
     def test_ocr_fallback_source(self):
         p = _make_pdf(os.path.join(self.tmp, "scan.pdf"), 1, with_text=False)
-        with mock.patch.object(pdfocr, "ocr_pdf",
-                               return_value="发票号码12345678 金额￥100.00"):
+        with mock.patch.object(pdfocr, "_ocr_pages",
+                               return_value=["发票号码12345678 金额￥100.00"]):
             text, source = pdfocr.extract_pdf(p, m._pdf_text, self._fake_ocr)
         self.assertEqual(source, "pdf-ocr")
         self.assertIn("发票号码12345678", text)
@@ -254,8 +254,8 @@ class TestIntegration(unittest.TestCase):
         p = os.path.join(self.tmp, "s.pdf")
         with open(p, "wb") as f:
             f.write(b"%PDF-1.4 placeholder")
-        with mock.patch.object(m.pdfocr, "ocr_pdf",
-                               return_value="合同 编号 HT-2026-001"):
+        with mock.patch.object(m.pdfocr, "_ocr_pages",
+                               return_value=["合同 编号 HT-2026-001"]):
             text, source = m.extract_content(p)
         self.assertEqual(source, "pdf-ocr")
         self.assertEqual(text, "合同 编号 HT-2026-001")

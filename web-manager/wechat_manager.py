@@ -1650,7 +1650,9 @@ def index_worker(opts):
                     with INDEX_LOCK:
                         INDEX["skipped"] += 1
                     continue
-                text, source = extract_content(ap)
+                text, source, p_tp = (
+                    pdfocr.extract_pdf_pages(ap, _pdf_text, ocr_image)
+                    if ap.lower().endswith(".pdf") else extract_content(ap) + (None,))
                 meta = pdfout.pdf_meta_file(ap) if source.startswith("pdf") else None
                 with INDEX_LOCK:
                     if source in ("ocr", "pdf-ocr"):
@@ -1663,7 +1665,8 @@ def index_worker(opts):
                                "name": f["name"], "cat": f.get("cat", "others"),
                                "text": text[:200000], "source": source, "ts": time.time(),
                                "title": (meta or {}).get("title", ""),
-                               "pages": (meta or {}).get("pages", 0)}
+                               "pages": (meta or {}).get("pages", 0),
+                               "pt": [p[:20000] for p in p_tp[:120]] if p_tp else None}
                     with INDEX_LOCK:
                         INDEX["updated" if old else "added"] += 1
                     if want_sidecar and _in_archive(ap):
@@ -1735,18 +1738,21 @@ def search_content(q, limit=200):
         text = rec.get("text", "") or ""
         low = text.lower()
         title = (rec.get("title") or "").lower()
-        # 标题（PDF 元数据）与正文同为 AND 匹配域；标题全命中加权排序在前
+        # 标题与正文同为 AND 匹配域；标题全命中加权排前
         if not all(t in low or t in title for t in terms):
             continue
         pos = low.find(terms[0])
         start, end = max(0, pos - 40), min(len(text), pos + 120)
         snippet = _WS_RE.sub(" ", text[start:end]).strip()
+        hp = [i + 1 for i, pg in enumerate(rec.get("pt") or ())
+              if all(t in pg.lower() for t in terms)][:8]
         name = rec.get("name") or os.path.basename(ap)
         t_hit = bool(title) and all(t in title for t in terms)
         out.append({"path": ap, "name": name, "size": rec.get("size", 0),
                     "mtime": rec.get("mtime", 0), "cat": rec.get("cat", "others"),
                     "source": rec.get("source", "text"), "snippet": snippet,
                     "title": rec.get("title", ""), "pages": rec.get("pages", 0),
+                    "hp": hp,
                     "t_hit": t_hit,
                     "sender": sender_of(ap, name)})
     out.sort(key=lambda x: (0 if x.pop("t_hit", False) else 1, -x["mtime"]))

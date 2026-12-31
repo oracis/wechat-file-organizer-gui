@@ -21,6 +21,7 @@
 """
 import os
 import re
+import struct
 import zlib
 from datetime import datetime
 
@@ -1078,7 +1079,7 @@ class PdfDoc:
     def _footer_text(self, idx, total, label):
         return "%s · 第 %d 页 / 共 %d 页" % (label, idx, total)
 
-    def _footer_ops(self, page, idx, total):
+    def _footer_ops(self, page, idx, total, fname="F1"):
         s = self._footer_text(idx, total, page["label"])
         size = 8.0
         w = self.text_w(s, size)
@@ -1086,8 +1087,10 @@ class PdfDoc:
         y = page.get("y0", 0) + 16
         hexs = "".join("%04X" % self.font.cmap[ord(c)] for c in s
                        if ord(c) in self.font.cmap)
-        return ("BT 0.42 0.47 0.55 rg 1 0 0 1 %.2f %.2f Tm /F1 %.2f Tf <%s> Tj ET"
-                % (x, y, size, hexs))
+        # fname：gen 页用 F1（自家字体）；raw 页用 WFO1（注入名）——raw 页
+        # 的 /F1 解析到原件自带字体，CID 十六进制会被画成乱码
+        return ("BT 0.42 0.47 0.55 rg 1 0 0 1 %.2f %.2f Tm /%s %.2f Tf <%s> Tj ET"
+                % (x, y, fname, size, hexs))
 
     # ---- 序列化 ----
     def build(self):
@@ -1105,7 +1108,7 @@ class PdfDoc:
             else:
                 if p["label"]:
                     # 页脚追加到内容流；字体注入页资源（资源字典留待此刻落盘）
-                    extra = self._footer_ops(p, i + 1, n).encode("latin-1")
+                    extra = self._footer_ops(p, i + 1, n, "WFO1").encode("latin-1")
                     d = p["dict"]
                     cs = d.get("Contents")
                     if isinstance(cs, _Ref):
@@ -1235,7 +1238,300 @@ _STATIC_LABELS = (
     "例外放行说明缺件异常登记时间涉及份数以下原件未能自动并入已原样放入报销包"
     "文件名类型业务编号往来方角色元"
     "已合并份共页未含可排本加密过大解析失败存在未出"
-    "PDF甲乙丙公司北京华信…")
+    "PDF甲乙丙公司北京华信…"
+    "附件清单页以下均已并入本件所示金额大写人民币负整角分零壹贰叁肆伍陆柒捌玖拾佰仟万亿"
+    "图片原件仅支不的格式嵌失败达上限算用尽名称在码为脚–")
+
+
+# ---------------- 人民币大写（纯标准库） ----------------
+
+_CN_DIGITS = "零壹贰叁肆伍陆柒捌玖"
+_CN_UNITS = ("", "拾", "佰", "仟")
+_CN_BIGN = ("", "万", "亿")
+
+
+def _int_cn(n):
+    """非负整数 → 中文数字（万/亿分段）；0 返回空串。"""
+    if n <= 0:
+        return ""
+    sections = []
+    while n > 0:
+        sections.append(n % 10000)
+        n //= 10000
+    txt = ""
+    for i in range(len(sections) - 1, -1, -1):
+        seg = sections[i]
+        if seg == 0:
+            continue
+        seg_txt, z, started = "", False, False
+        for pos in (3, 2, 1, 0):
+            d = (seg // (10 ** pos)) % 10
+            if d == 0:
+                if started:
+                    z = True
+                continue
+            if z:
+                seg_txt += "零"
+                z = False
+            seg_txt += _CN_DIGITS[d] + _CN_UNITS[pos]
+            started = True
+        if seg < 1000 and txt:
+            txt += "零"                        # 低段不足千补零（壹亿零壹）
+        txt += seg_txt + _CN_BIGN[i]
+    return txt
+
+
+def amount_to_cn(v):
+    """金额 → 人民币大写：1234.56 → 壹仟贰佰叁拾肆元伍角陆分；0 → 零元整。"""
+    num = invoice._amount_num(v)
+    cents = int(round(abs(num) * 100))
+    yuan, rest = divmod(cents, 100)
+    jiao, fen = divmod(rest, 10)
+    out = ("负" if num < 0 else "") + (_int_cn(yuan) or ("零" if yuan == 0 else "")) + "元"
+    if jiao == 0 and fen == 0:
+        out += "整"
+    else:
+        if jiao:
+            out += _CN_DIGITS[jiao] + "角"
+        elif fen:
+            out += "零"
+        if fen:
+            out += _CN_DIGITS[fen] + "分"
+    return out
+
+
+# ---------------- 逐页文本层（检索命中页定位） ----------------
+
+def _tj_plain(data):
+    """内容流字节 → 字面串文本（口径与 wechat_manager._pdf_text 一致）。"""
+    if not data or (b"BT" not in data and b"Tj" not in data and b"TJ" not in data):
+        return ""
+    s = data.decode("latin-1", "replace")
+    chunks = []
+    for token in re.findall(r"\((?:\\.|[^\\()])*\)", s):
+        txt = token[1:-1]
+        txt = re.sub(r"\\([0-7]{1,3})", lambda mm: chr(int(mm.group(1), 8)), txt)
+        txt = txt.replace("\\n", "\n").replace("\\r", "").replace("\\t", " ")
+        if txt.strip():
+            chunks.append(txt)
+    return "\n".join(chunks)
+
+
+def page_texts(path, max_pages=60):
+    """逐页文本层（FlateDecode 内容流字面串，页树序）→ [每页文本]。
+
+    加密/超限/解析失败/无页返回 []，调用方回退整文口径 _pdf_text。
+    """
+    try:
+        if os.path.getsize(path) > MAX_SRC_PDF_BYTES:
+            return []
+        with open(path, "rb") as f:
+            src = _PdfSource(f.read())
+        if src.encrypted:
+            return []
+        out = []
+        for page, chain in src.pages()[:max_pages]:
+            _box, _crop, _res, _rot, contents = src.page_layout(chain)
+            chunks = []
+            for num in contents:
+                data = src.stream_plain(num)
+                if data:
+                    t = _tj_plain(data)
+                    if t:
+                        chunks.append(t)
+            out.append("\n".join(chunks))
+        return out
+    except Exception:
+        return []
+
+
+# ---------------- 图片页嵌入（报销包并入图片附件） ----------------
+
+_PNG_SIG = b"\x89PNG\r\n\x1a\n"
+MAX_SRC_IMG_BYTES = 20 * 1024 * 1024     # 单张图片嵌入上限
+
+
+def _jpeg_size(raw):
+    """解析 JPEG SOF 尺寸与通道数 → (w, h, nc) 或 None（不支持渐进式之外的异常）。"""
+    if not raw.startswith(b"\xff\xd8") or len(raw) < 11:
+        return None
+    i, n = 2, len(raw)
+    while i + 4 < n:
+        if raw[i] != 0xFF:
+            i += 1
+            continue
+        m = raw[i + 1]
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7:
+            i += 2
+            continue
+        seglen = (raw[i + 2] << 8) | raw[i + 3]
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            if i + 9 >= n:
+                return None
+            w = (raw[i + 7] << 8) | raw[i + 8]
+            h = (raw[i + 5] << 8) | raw[i + 6]
+            nc = raw[i + 9]
+            return (w, h, nc) if w and h and nc in (1, 3) else None
+        if seglen < 2:
+            return None
+        i += 2 + seglen
+    return None
+
+
+def _png_decode(raw):
+    """最小 PNG 解码（8bit、非隔行、色型 0/2/3/6）→ (w, h, RGB/灰度字节, 通道数)。"""
+    if not raw.startswith(_PNG_SIG) or len(raw) < 29:
+        return None
+    w, h, depth, ctype, _cm, _fm, interlace = struct.unpack(">IIBBBBB", raw[16:29])
+    if depth != 8 or interlace or ctype not in (0, 2, 3, 6) \
+            or w <= 0 or h <= 0 or w * h > 30000000:
+        return None
+    ch = {0: 1, 2: 3, 3: 1, 6: 4}[ctype]
+    idat, plte = bytearray(), b""
+    i = 8
+    while i + 12 <= len(raw):
+        ln = struct.unpack(">I", raw[i:i + 4])[0]
+        tag = raw[i + 4:i + 8]
+        if tag == b"IDAT":
+            idat += raw[i + 8:i + 8 + ln]
+        elif tag == b"PLTE" and ctype == 3:
+            plte = raw[i + 8:i + 8 + ln]
+        elif tag == b"IEND":
+            break
+        i += 12 + ln
+    if not idat or (ctype == 3 and len(plte) < 3):
+        return None
+    try:
+        scan = zlib.decompress(bytes(idat))
+    except Exception:
+        return None
+    stride = w * ch
+    if len(scan) < (stride + 1) * h:
+        return None
+    img = bytearray(stride * h)
+    prev = bytearray(stride)
+    for y in range(h):
+        off = y * (stride + 1)
+        ft = scan[off]
+        line = bytearray(scan[off + 1:off + 1 + stride])
+        if ft == 1:                                    # Sub
+            for x in range(ch, stride):
+                line[x] = (line[x] + line[x - ch]) & 0xFF
+        elif ft == 2:                                  # Up
+            for x in range(stride):
+                line[x] = (line[x] + prev[x]) & 0xFF
+        elif ft == 3:                                  # Average
+            for x in range(stride):
+                a = line[x - ch] if x >= ch else 0
+                line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xFF
+        elif ft == 4:                                  # Paeth
+            for x in range(stride):
+                a = line[x - ch] if x >= ch else 0
+                b = prev[x]
+                c = prev[x - ch] if x >= ch else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[x] = (line[x] + pr) & 0xFF
+        img[y * stride:(y + 1) * stride] = line
+        prev = line
+    if ctype == 2:
+        return w, h, bytes(img), 3
+    if ctype == 6:
+        rgb = bytearray(3 * w * h)
+        for y in range(h):
+            row = img[y * stride:(y + 1) * stride]
+            base = y * 3 * w
+            rgb[base:base + 3 * w:3] = row[0::4]
+            rgb[base + 1:base + 3 * w:3] = row[1::4]
+            rgb[base + 2:base + 3 * w:3] = row[2::4]
+        return w, h, bytes(rgb), 3
+    if ctype == 0:
+        return w, h, bytes(img), 1
+    if len(plte) % 3:
+        return None
+    rgb = bytearray(3 * w * h)
+    for y in range(h):
+        row = img[y * stride:(y + 1) * stride]
+        base = y * 3 * w
+        for x in range(w):
+            k = row[x] * 3
+            if k + 2 < len(plte):
+                rgb[base + 3 * x:base + 3 * x + 3] = plte[k:k + 3]
+    return w, h, bytes(rgb), 3
+
+
+def add_image_page(doc, path, state):
+    """把一张图片（JPEG/PNG）嵌入为 A4 整页 XObject；返回错误说明或 ""。
+
+    JPEG 走 DCTDecode 原样直通；PNG 内置 stdlib 解码（复用 pdfocr 同款
+    色型口径）后 FlateDecode。页数/字节预算与原件合并共用同一 state。
+    """
+    try:
+        if state.get("pages", 0) >= MAX_MERGE_PAGES:
+            state["stop"] = "原件合并页数达到上限（%d 页）" % MAX_MERGE_PAGES
+            return "页数达上限"
+        size = os.path.getsize(path)
+        if size > MAX_SRC_IMG_BYTES:
+            return "文件过大"
+        with open(path, "rb") as f:
+            raw = f.read()
+        state["bytes"] = state.get("bytes", 0) + len(raw)
+        if state["bytes"] > MAX_MERGE_TOTAL_BYTES:
+            state["stop"] = "合并字节预算用尽"
+            return "字节预算用尽"
+        if raw.startswith(b"\xff\xd8"):
+            dim = _jpeg_size(raw)
+            if not dim:
+                return "JPEG 解析失败"
+            w, h, nc = dim
+            payload = raw
+            filt = _Name("DCTDecode")
+            cs = "DeviceGray" if nc == 1 else "DeviceRGB"
+        elif raw.startswith(_PNG_SIG):
+            dec = _png_decode(raw)
+            if not dec:
+                return "PNG 解析失败"
+            w, h, rgb, nch = dec
+            payload = zlib.compress(rgb, 6)
+            filt = _Name("FlateDecode")
+            cs = "DeviceGray" if nch == 1 else "DeviceRGB"
+        else:
+            return "不支持的图片格式"
+        avail_w, avail_h = _MAXW, A4_H - _TOP - _BOT
+        z = min(avail_w / w, avail_h / h, 8.0)
+        dw, dh = w * z, h * z
+        x = _M + (avail_w - dw) / 2
+        ytop = _TOP + (avail_h - dh) / 2
+        inum = doc._slot_stream()
+        doc.set_stream(inum, {"Type": _Name("XObject"), "Subtype": _Name("Image"),
+                              "Width": w, "Height": h, "ColorSpace": _Name(cs),
+                              "BitsPerComponent": 8, "Filter": filt}, payload)
+        cnum = doc._slot_stream()
+        doc.set_stream(cnum, {}, ("q %.2f 0 0 %.2f %.2f %.2f cm /Im0 Do Q"
+                                  % (dw, dh, x, A4_H - ytop - dh)).encode("ascii"))
+        # 资源走延迟落盘对象（同 import_page 口径）：build 时页脚字体注入
+        # 依赖 res_rnum/res_val，内联 Resources 会令页脚 /WFO1 未定义变乱码
+        res_val = {"XObject": {"Im0": _Ref(inum)}}
+        res_rnum = doc._slot_plain()
+        page_dict = {"Type": _Name("Page"), "Parent": _Ref(2),
+                     "MediaBox": [0, 0, A4_W, A4_H],
+                     "Resources": _Ref(res_rnum),
+                     "Contents": _Ref(cnum)}
+        page = {"kind": "raw", "pnum": doc._slot_plain(), "dict": page_dict,
+                "res_rnum": res_rnum, "res_val": res_val, "label": "",
+                "w": A4_W, "h": A4_H, "x0": 0, "y0": 0}
+        doc.pages.append(page)
+        state["pages"] = state.get("pages", 0) + 1
+        return ""
+    except Exception:
+        return "嵌入失败"
+
+
+_IMG_EXTS = {".jpg", ".jpeg", ".png"}
+_IMG_UNSUPPORTED = {".bmp", ".webp", ".tif", ".tiff", ".gif"}
+_ATT_HEADS = ("#", "附件名称", "所在页码")
+_ATT_RATIOS = (0.08, 0.72, 0.20)
 
 
 class _Layout:
@@ -1417,6 +1713,9 @@ def build_reimburse_pdf(records, title="", event="", exceptions=None,
         doc.line(lay.page, _M, y0, _M + _MAXW, y0, 1.4, _COLOR_TITLE)
         lay.para(band, size=10, color=_COLOR_TITLE, leading=16)
         doc.line(lay.page, _M, lay.y - 6, _M + _MAXW, lay.y - 6, 0.5)
+        lay.gap(4)
+        lay.para("金额大写：人民币%s" % amount_to_cn(total), size=9.5,
+                 color=_COLOR_TITLE, leading=14)
         lay.gap(8)
 
         if submission:
@@ -1501,41 +1800,56 @@ def build_reimburse_pdf(records, title="", event="", exceptions=None,
             doc.text(lay.page, x, lay.y + 11, 8.5, lab, _COLOR_GRAY)
         lay.y += 18
 
-        # ---- 原件 PDF 页级合并 ----
+        # ---- 原件 PDF 页级合并 + 图片附件嵌入 ----
         state = {"bytes": 0, "pages": 0, "cache": {}}
         skipped, merged_files, merged_pages = [], 0, 0
+        attach_index = []                              # (名称, 起始页, 结束页)
         for g in groups:
             for x in g["items"]:
                 p = x.get("path") or ""
-                if not str(p).lower().endswith(".pdf"):
-                    continue
+                lower = str(p).lower()
                 name = x.get("name") or invoice._basename(p)
-                try:
-                    if not os.path.isfile(p):
-                        skipped.append("%s（文件不存在）" % name)
-                        continue
-                    size = os.path.getsize(p)
-                    if size > MAX_SRC_PDF_BYTES:
-                        skipped.append("%s（文件过大，未合并）" % name)
-                        continue
-                    with open(p, "rb") as f:
-                        raw = f.read()
-                    src = _PdfSource(raw)
-                    if src.encrypted:
-                        skipped.append("%s（加密 PDF，未合并）" % name)
-                        continue
-                    before = state["pages"]
-                    for page, chain in src.pages()[:MAX_PAGES_PER_FILE]:
-                        if not doc.import_page(src, chain, state):
-                            break
-                    took = state["pages"] - before
-                    if took:
-                        merged_files += 1
-                        merged_pages += took
+                if lower.endswith(".pdf"):
+                    try:
+                        if not os.path.isfile(p):
+                            skipped.append("%s（文件不存在）" % name)
+                            continue
+                        size = os.path.getsize(p)
+                        if size > MAX_SRC_PDF_BYTES:
+                            skipped.append("%s（文件过大，未合并）" % name)
+                            continue
+                        with open(p, "rb") as f:
+                            raw = f.read()
+                        src = _PdfSource(raw)
+                        if src.encrypted:
+                            skipped.append("%s（加密 PDF，未合并）" % name)
+                            continue
+                        before = len(doc.pages)
+                        for page, chain in src.pages()[:MAX_PAGES_PER_FILE]:
+                            if not doc.import_page(src, chain, state):
+                                break
+                        took = len(doc.pages) - before
+                        if took:
+                            merged_files += 1
+                            merged_pages += took
+                            attach_index.append((name, before + 1,
+                                                 len(doc.pages), "PDF"))
+                        else:
+                            skipped.append("%s（未解析出可合并页）" % name)
+                    except Exception:
+                        skipped.append("%s（解析失败，未合并）" % name)
+                elif os.path.splitext(lower)[1] in _IMG_EXTS:
+                    before = len(doc.pages)
+                    err = add_image_page(doc, p, state)
+                    if err:
+                        skipped.append("%s（%s）" % (name, err))
                     else:
-                        skipped.append("%s（未解析出可合并页）" % name)
-                except Exception:
-                    skipped.append("%s（解析失败，未合并）" % name)
+                        attach_index.append((name, before + 1,
+                                             len(doc.pages), "图片"))
+                elif os.path.splitext(lower)[1] in _IMG_UNSUPPORTED:
+                    skipped.append("%s（不支持的图片格式，未并入）" % name)
+                else:
+                    continue
                 if state.get("stop"):
                     skipped.append(state["stop"])
                     break
@@ -1550,12 +1864,21 @@ def build_reimburse_pdf(records, title="", event="", exceptions=None,
             lay.need(24)
             lay.para("以下原件未自动并入，已原样放入报销包：" + "；".join(skipped),
                      size=8.5, color=_COLOR_GRAY, leading=12, max_lines=6)
+        if attach_index:
+            idx_lay = _Layout(doc)                     # 末尾附件清单页（含页码索引）
+            idx_lay.para("附件清单", size=13, color=_COLOR_TITLE, leading=19)
+            idx_lay.para("以下附件已并入本文件，页码为页脚所示页码；未并入的原件见前文说明。",
+                         size=8.5, color=_COLOR_GRAY, leading=12)
+            idx_lay.gap(4)
+            rows = [[str(i), nm, ("第 %d–%d 页" % (s, e)) if e > s else "第 %d 页" % s]
+                    for i, (nm, s, e, _tp) in enumerate(attach_index, 1)]
+            _draw_table(doc, idx_lay, _ATT_HEADS, rows, _ATT_RATIOS)
         for i, p in enumerate(doc.pages):
             doc.set_footer(p, _FOOT_LABEL)
         data = doc.build()
         return {"ok": True, "data": data, "pages": len(doc.pages),
                 "merged_files": merged_files, "merged_pages": merged_pages,
-                "skipped": skipped, "error": ""}
+                "skipped": skipped, "attachments": attach_index, "error": ""}
     except Exception as e:                          # 解析/排版任一异常都整体降级
         return {"ok": False, "data": None, "pages": 0, "merged_files": 0,
                 "merged_pages": 0, "skipped": [],

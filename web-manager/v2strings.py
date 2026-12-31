@@ -23,6 +23,7 @@ INV_STRINGS = {
 # P2：PDF 元数据/扫描件标记 + 自 wechat_manager 迁出的长文案（第二批外移）
 MISC_STRINGS = {
 "v2.pdf_pages": {"zh": "{n} 页", "en": "{n} pages"},
+"v2.pdf_hits": {"zh": "命中第 {p} 页", "en": "hit p{p}"},
 "v2.backup_intro": {"zh": "从「已整理文件」勾选文件后点「备份选中」，或在此按分类快速备份。备份只复制副本，不改动源文件。", "en": "Select files in the Organized tab and click Backup selected, or back up by category here. Backup only copies files; source files are untouched."},
 "v2.backup_restore_confirm": {"zh": "恢复到原位置？同名文件会另存为「(1)」，不会覆盖现有文件。", "en": "Restore to the original location? Existing files will not be overwritten; a \"(1)\" copy will be created."},
 "v2.backup_delete_confirm": {"zh": "删除这份备份？备份目录会移入系统回收站。", "en": "Delete this backup? The folder will be moved to the system Recycle Bin."},

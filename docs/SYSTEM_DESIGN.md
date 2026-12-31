@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.24.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）增强（713 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.24.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强（740 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -63,9 +63,9 @@ flowchart TB
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
 | `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
 | `web-manager/invoice.py` | 1,210 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容；扫描件 PDF 经 `SCANNED_PDF_MARK` 识别进台账待核对 |
-| `web-manager/pdfout.py` | 1,576 行 | 报销汇总 PDF 纯标准库原生生成：TrueType/TTC 解析与子集化嵌入（Identity-H）、A4 流式排版与网格表、原件 PDF 页级解析与合并（含 ObjStm）、加密/坏件降级登记、PDF 元数据提取（`pdf_meta`：页数 + Info 字典，trailer/XRef 流/键集启发式三路定位） | 零第三方依赖、零子进程；不联网、不落临时文件；双端逐字节一致 |
-| `web-manager/v2strings.py` | 31 行 | V2 词条外移仓（`INV_STRINGS` 检索即报销 + `MISC_STRINGS` PDF 元数据与第二批长文案） | 经 `V2_STRINGS.update()` 合并，延续 `TPL_STRINGS`/`CLOSE_STRINGS` 先例；双端逐字节一致 |
-| `web-manager/pdfocr.py` | 200 行 | 扫描版 PDF OCR 兜底：`available()` 双探测（pymupdf→pypdfium2，进程内缓存）、`render_pngs()` 页渲染（内置 stdlib PNG 编码器支持 BGR/BGRA/RGB，限 3 页与最长边 1700px）、`ocr_pdf()` 逐页渲染→复用 `ocr_image` 进程内 OCR→临时 PNG 即用即删→CJK 空格归一、`extract_pdf()` 承接 `extract_content` 整个 PDF 分支（文本层→加密→OCR→扫描件标记四分支） | 选装增强：未装渲染器行为与现状一致；第三方渲染库不进核心依赖；双端逐字节一致 |
+| `web-manager/pdfout.py` | 1,899 行 | 报销汇总 PDF 纯标准库原生生成：TrueType/TTC 解析与子集化嵌入（Identity-H）、A4 流式排版与网格表、原件 PDF 页级解析与合并（含 ObjStm）、加密/坏件降级登记、PDF 元数据提取（`pdf_meta`：页数 + Info 字典，trailer/XRef 流/键集启发式三路定位） | 零第三方依赖、零子进程；不联网、不落临时文件；双端逐字节一致 |
+| `web-manager/v2strings.py` | 32 行 | V2 词条外移仓（`INV_STRINGS` 检索即报销 + `MISC_STRINGS` PDF 元数据与第二批长文案） | 经 `V2_STRINGS.update()` 合并，延续 `TPL_STRINGS`/`CLOSE_STRINGS` 先例；双端逐字节一致 |
+| `web-manager/pdfocr.py` | 222 行 | 扫描版 PDF OCR 兜底：`available()` 双探测（pymupdf→pypdfium2，进程内缓存）、`render_pngs()` 页渲染（内置 stdlib PNG 编码器支持 BGR/BGRA/RGB，限 3 页与最长边 1700px）、`ocr_pdf()` 逐页渲染→复用 `ocr_image` 进程内 OCR→临时 PNG 即用即删→CJK 空格归一、`extract_pdf()` 承接 `extract_content` 整个 PDF 分支（文本层→加密→OCR→扫描件标记四分支） | 选装增强：未装渲染器行为与现状一致；第三方渲染库不进核心依赖；双端逐字节一致 |
 | `web-manager/share.py` | 233 行 | ZIP / AES-256 打包、内存条目 `extras`、原子写入、zip-slip 清洗 | 缺 `pyzipper` 时拒绝加密打包 |
 | `web-manager/vault.py` | 677 行 | 加密保险箱：PBKDF2-HMAC-SHA256（20 万次）+ 纯 Python ChaCha20 + HMAC-SHA256 | Encrypt-then-MAC、幂等临时明文清理 |
 | `web-manager/i18n.py` | 1,254 行 | zh/en 双语词条与 UI 字体/分类/方案语义接口 | skill 侧含 CLI 独有尾部词条，故不逐字节相同 |
@@ -119,6 +119,7 @@ flowchart TB
 - 交付包纯计算层在 `invoice.py`：`reimburse_groups()` 按「打包统一 `event` > 单据显式 `group` > 月份·往来方」分组，附单按「显式 `attach_to` > 同事项非发票单据随附」关联，附单金额不重复计入事项合计；`to_print_html()` 生成单文件 A4 纵向打印页（内嵌 CSS、无外链无脚本，浏览器打印即 PDF）；`to_xlsx()` 用 `zipfile` + OOXML 写 4 Sheet 对账表（文本一律 `inlineStr` + 公式注入转义、金额列数值、首行冻结），零第三方依赖、不落临时文件。
 - **报销汇总 PDF（`pdfout.py`，2026-12-31）**：纯标准库原生 PDF 管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化并以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），按 Catalog→Pages 树取页；`PdfDoc.import_page()` 做资源闭包拷贝（字体/图片/XObject 引用重排 + 防环），导入页 `/Font` 只追加页脚字体不整体替换；`/W` 宽度用扁平逐字形对偶形式 `[gid [w] ...]`；加密、超限（单件 30 MB / 单件 60 页 / 总 300 页）与解析失败原件跳过并在台账页登记；排版层 `_Layout` 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。
 - **PDF 元数据与扫描件标记（2026-12-31）**：`pdfout.pdf_meta()` 解析页数与 `/Info` 字典（trailer → XRef 流字典 → 键集启发式三路定位；UTF-16BE 标题与 `D:` 日期归一；加密/垃圾/超限降级不抛异常）；索引时 PDF 记录落 `title`/`pages`，检索的 AND 匹配域扩到标题且标题全命中加权排前，`/api/pdfmeta`（`is_safe_preview` 守卫）供详情弹窗展示「页数 · 标题 · 作者 · 创建」；`extract_content()` 对无文本层 PDF 返回 `[无文本层（扫描件）…]` 可解释标记（搜「扫描件」即列出全部），加密件单独提示，标记经 `invoice.SCANNED_PDF_MARK` 进 `scan_files` → 台账 `scanned`/`needs_review`，把静默失败变成可解释结果。PDF 内嵌预览（`<embed type="application/pdf">` + `/api/preview` sandbox CSP）v2.12.2 起已有，本轮验证可用。
+- **PDF 检索与报销包增强（2027-01-01）**：检索命中页定位——`pdfout.page_texts()` 按页树逐页提取文本层（FlateDecode 内容流字面串，口径与 `_pdf_text` 一致），`pdfocr.extract_pdf_pages()` 返回 `(text, source, pages)` 四分支（文本层逐页 / OCR 逐页 / 加密与标记 None），索引落 `pt`（每页 20000 字符、120 页上限），检索命中页 `hp`（页内全关键词 AND）随结果行返回，前端 pdfm 角标追加「命中第 N 页」；报销包并入图片附件——`pdfout.add_image_page()` 把 JPEG（DCTDecode 原样直通）/PNG（内置 stdlib 解码：8bit 非隔行、色型 0/2/3/6 含调色板，FlateDecode）嵌为 A4 整页 XObject，与原件合并共用页数/字节预算，bmp/webp/tif 等不支持的图片格式如实登记；汇总 PDF 财务口径——`amount_to_cn()` 人民币大写（亿/万分段、角分、整）进合计带，末尾新增「附件清单」页（附件名称 + 页脚页码索引）；顺带修复 raw 页页脚字体名缺陷（`/F1` 硬编码 → raw 页注入名 `/WFO1`，此前合并原件页的页脚一直是乱码）。
 - **扫描版 PDF OCR 兜底（`pdfocr.py`，2026-12-31）**：P1 收尾项。页光栅化非纯 stdlib 可及，做成选装增强——`available()` 探测 pymupdf(fitz) 或 pypdfium2（进程内缓存，都未装则全部入口返回空、行为回退扫描件标记现状）；`render_pngs()` 逐页渲染为 PNG（内置 stdlib PNG 编码器，BGR/BGRA/RGB 通吃、行尾填充容错，限 3 页、最长边 1700px ≈ A4 145dpi）；`ocr_pdf()` 逐页喂 `ocr_image`（Windows.Media.Ocr / libtesseract C API，零子进程），临时 PNG 即用即删，CJK 逐字空格归一与图片 OCR 同口径；`extract_pdf()` 承接 `extract_content` 整个 PDF 分支：文本层胜出 → 加密提示 → OCR 兜底（`source="pdf-ocr"`）→ 扫描件标记四分支。`pdf-ocr` 纳入索引 OCR 统计、meta 落库与检索/详情元数据行，`scan_files` 对 OCR 文本正常识别（扫描发票从此可进台账）。实测端到端：渲染 + Windows OCR 识别「电子发票金额一百元整」0.5s。
 
 ### 3.3.1 事项模板（第一、二、三刀已实现）
@@ -263,7 +264,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 49 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` + `test_48` + `test_49`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 50 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_50`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -282,9 +283,10 @@ flowchart TB
 | 安全加固 | `test_45_security_hardening.py` | CSRF 常量时间比较、请求体 32MB 上限、POST 兜底文案收敛、内嵌脚本 JSON 转义与还原、首页占位符接线、预览 Range 白名单正则与 HTTP 行为（负数/超界/倒序回退 200 全量）、体积预算；危险确认令牌总量上限回归在 test_18 |
 | 报销汇总 PDF（pdfout） | `test_47_pdfout.py` | TrueType 子集化往返（gid/cmap 保持）、PDF 对象结构与 xref 精确性、原件页级合并与资源闭包、加密与坏件跳过登记、无字体降级原因、wrap 行首禁排、打包集成（含 `include_print_pdf` 开关与词条）、解析器鲁棒性（二进制伪对象不卡死、`_Ref` 对象号）、前端勾选框与模板偏好联动 |
 | PDF 元数据与扫描件标记 | `test_48_pdfmeta.py` | `pdf_meta` 三路 Info 定位（trailer / XRef 流字典 / 键集启发式）、UTF-16BE 标题与日期变体归一、加密与垃圾输入降级、超限拒读、扫描件标记进 `extract_content` 与侧车链路、加密件区分提示、`scan_files` 扫描件进台账待核对、检索标题命中加权与标题独有命中、`/api/pdfmeta` 守卫端点、前端元数据行与词条外移断言 |
+| 检索命中页 / 图片附件 / 财务口径 | `test_50_pdfpack.py` | `amount_to_cn` 人民币大写（零/整/角分/亿分段/负数）、`page_texts` 逐页文本层（手写字面串多页件、垃圾件降级、自举 CID 件页数正确）、JPEG SOF 尺寸解析与 PNG 最小解码（RGB/BGRA/灰度/调色板往返、坏深色型拒绝）、图片页嵌入（JPEG DCTDecode 直通 / PNG FlateDecode、超限与页数上限降级、垃圾与不支持格式登记）、`build_reimburse_pdf` 集成（附件页码索引连续、附件清单页、raw 页页脚 `/WFO1` 修复回归、缺失/不支持件登记）、`extract_pdf_pages` 四分支（文本层逐页/OCR 逐页/加密 None/包装两元组）、检索 `hp` 命中页（有 pt/无 pt/无页命中）、打包集成含图片、前端 hp 角标与词条 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：通过 713 / 失败 0 / 错误 0 / 跳过 0（203.5s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2027-01-01 实测）**：通过 740 / 失败 0 / 错误 0 / 跳过 0（199.9s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

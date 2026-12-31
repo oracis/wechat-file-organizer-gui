@@ -7,6 +7,16 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+### Web 管理器：PDF 检索命中页定位 + 报销包图片附件并入 + 汇总 PDF 财务口径（2027-01-01）
+
+- `web-manager/pdfout.py`（1,576 → 1,899 行）：三件套。① `page_texts()` 按页树逐页提取文本层（FlateDecode 内容流字面串，口径与 `_pdf_text` 一致；加密/超限/解析失败返回 []）；② `add_image_page()` 报销包并入图片附件——JPEG 走 DCTDecode 原样直通（SOF 尺寸解析）、PNG 由内置 stdlib 解码（8bit 非隔行、色型 0/2/3/6 含调色板、五种行过滤全实现）后 FlateDecode 嵌为 A4 整页 XObject，与原件合并共用页数/字节预算，与原件合并共用 attach_index；③ `amount_to_cn()` 人民币大写（亿/万分段、角分、整、负数，纯标准库）进合计带；④ 末尾新增「附件清单」页（附件名称 + 页脚所示页码索引，覆盖并入的 PDF 原件与图片）；⑤ 修复 raw 页页脚字体名缺陷——`_footer_ops` 硬编码 `/F1`，raw 页注入名是 `/WFO1`，导致合并原件页的页脚一直渲染为乱码（1.23 起潜伏缺陷，本轮图片页复现实锤后修复）。
+- `web-manager/pdfocr.py`（200 → 222 行）：`_ocr_pages()` 逐页 OCR（按页归一化），新增 `extract_pdf_pages()` 返回 `(text, source, pages)`：文本层走 `page_texts` 逐页、OCR 兜底逐页、加密/扫描件标记 pages=None；`extract_pdf()` 变为两元组包装保持兼容；页存在但全空视为无文本层（扫描件页 `[""]` 不再误判为有文本层）。
+- `web-manager/wechat_manager.py`（249,992 字符保持 `test_19` 上限内）：索引 PDF 分支移交 `extract_pdf_pages`，逐页文本落 `pt`（每页 20000 字符、120 页上限）；`search_content` 新增 `hp` 命中页（页内全关键词 AND，最多 8 页）随结果行返回。
+- 前端：检索结果 pdfm 角标追加「命中第 N 页」（`x.hp` 非空时显示，`v2.pdf_hits` 双语词条入 `v2strings.py`）；`test_28` JS 指纹更新。
+- 测试：`tests/test_50_pdfpack.py`（新增 27 例：大写金额 12 组边界、逐页文本层、JPEG/PNG 解析与解码往返、图片页嵌入结构与降级、报销包集成附件索引/清单页/页脚修复回归、`extract_pdf_pages` 四分支、检索 hp 三态、打包含图片、前端角标与词条）；`test_49` 两处打桩点随实现迁移 `ocr_pdf` → `_ocr_pages`（意图不变）。口径：全量 713 → **740 例**（199.9s，0 失败/0 错误/0 跳过）；README / PRD / SYSTEM_DESIGN 测试口径同步 740 例 / 50 个 `test_*.py`，SD 测试表补 test_50 行、§3.3 补本轮段、模块表三行刷新（pdfout 1,899 行 / pdfocr 222 行 / v2strings 32 行）。
+- 技能包：`scripts/` 同步 `pdfout.py`、`pdfocr.py`、`wechat_manager.py`、`v2strings.py`、`web_app_v2.py`，双端 14 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（713 → 740，补本轮能力）。
+- 留下批不在本次：无。端到端实测：400×300 PNG 渐变图与 2 页手写 PDF 原件并入同一报销汇总（5 页，图片页 pdfium 渲染目检色彩/居中正确、清单页码 第 2 页/第 3–4 页准确、金额大写「人民币贰佰元整」上版式）。
+
 ## [1.24.0] - 2027-01-01
 
 随包 Web 管理器 PDF 三档增强：报销包一键合并 PDF、元数据提取与扫描件标记、扫描版 OCR 兜底；检索标题加权。新增 test_47~49 共 48 例，全量 713 例；GUI 无变化。明细见 3e2b16e / 105b561 / 237ab65。

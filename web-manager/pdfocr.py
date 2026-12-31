@@ -148,17 +148,16 @@ def render_pngs(path, max_pages=PDF_OCR_MAX_PAGES, max_dim=PDF_OCR_MAX_DIM):
         return []
 
 
-def ocr_pdf(path, ocr_fn, max_pages=PDF_OCR_MAX_PAGES):
-    """扫描件 PDF 兜底：逐页渲染 → ocr_fn(临时 PNG 路径) → 归一拼接。
+def _ocr_pages(path, ocr_fn, max_pages=PDF_OCR_MAX_PAGES):
+    """逐页渲染 → OCR → 每页归一化文本列表（无渲染器/失败返回 []）。
 
-    ocr_fn 为 wechat_manager.ocr_image；无渲染器、渲染失败或全页
-    都识别不出文字时返回 ""。临时 PNG 用完即删，绝不残留。
+    临时 PNG 用完即删；CJK 逐字空格归一按页进行（页间不跨页合并）。
     """
     pngs = render_pngs(path, max_pages)
     if not pngs:
-        return ""
+        return []
     import tempfile
-    parts = []
+    out = []
     for png in pngs:
         fd, tmp = tempfile.mkstemp(suffix=".png", prefix="wfo_pdfocr_")
         try:
@@ -170,13 +169,47 @@ def ocr_pdf(path, ocr_fn, max_pages=PDF_OCR_MAX_PAGES):
                 os.unlink(tmp)
             except OSError:
                 pass
-        if t:
-            parts.append(t)
-    text = "\n".join(parts).strip()
-    if not text:
-        return ""
-    # Windows OCR 常把中文逐字用空格分开，归一化口径与图片 OCR 一致
-    return re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", text)
+        out.append(re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", t))
+    return out
+
+
+def ocr_pdf(path, ocr_fn, max_pages=PDF_OCR_MAX_PAGES):
+    """扫描件 PDF 兜底：逐页渲染 → ocr_fn(临时 PNG 路径) → 归一拼接。
+
+    ocr_fn 为 wechat_manager.ocr_image；无渲染器、渲染失败或全页
+    都识别不出文字时返回 ""。临时 PNG 用完即删，绝不残留。
+    """
+    text = "\n".join(t for t in _ocr_pages(path, ocr_fn, max_pages) if t).strip()
+    return text
+
+
+def extract_pdf_pages(path, text_fn, ocr_fn):
+    """extract_pdf 的分页增强版：返回 (text, source, pages)。
+
+    pages 为逐页文本 list[str]（用于检索命中页定位）；文本层按页树
+    逐页提取（pdfout.page_texts），其口径覆盖不到的整文提不出来时回退
+    text_fn 且 pages=None；OCR 兜底路径 pages 为逐页 OCR 文本；加密/
+    扫描件标记路径 pages=None。
+    """
+    try:
+        pt = pdfout.page_texts(path)
+    except Exception:
+        pt = []
+    if pt and any(p.strip() for p in pt):        # 页存在但全空 → 视为无文本层
+        return "\n".join(pt), "pdf", pt
+    text = text_fn(path) or ""
+    if text:
+        return text, "pdf", None
+    try:
+        if pdfout.pdf_meta_file(path).get("encrypted"):
+            return "[PDF 已加密：无法提取文本]", "pdf", None
+    except Exception:
+        pass
+    pages = [t for t in _ocr_pages(path, ocr_fn) if t]
+    if pages:
+        return "\n".join(pages), "pdf-ocr", pages
+    # 扫描件标记：静默失败变可解释结果，搜「扫描件」即可列出全部无文本层 PDF
+    return "[%s：未提取到可检索文字]" % invoice.SCANNED_PDF_MARK, "pdf", None
 
 
 def extract_pdf(path, text_fn, ocr_fn):
@@ -185,16 +218,5 @@ def extract_pdf(path, text_fn, ocr_fn):
     返回 (text, source)：文本层 → (文本, "pdf")；加密 → (提示, "pdf")；
     无文本层且装了渲染器 → (OCR 文本, "pdf-ocr")；否则 → (扫描件标记, "pdf")。
     """
-    text = text_fn(path) or ""
-    if text:
-        return text, "pdf"
-    try:
-        if pdfout.pdf_meta_file(path).get("encrypted"):
-            return "[PDF 已加密：无法提取文本]", "pdf"
-    except Exception:
-        pass
-    otext = ocr_pdf(path, ocr_fn)
-    if otext:
-        return otext, "pdf-ocr"
-    # 扫描件标记：静默失败变可解释结果，搜「扫描件」即可列出全部无文本层 PDF
-    return "[%s：未提取到可检索文字]" % invoice.SCANNED_PDF_MARK, "pdf"
+    text, source, _pages = extract_pdf_pages(path, text_fn, ocr_fn)
+    return text, source
