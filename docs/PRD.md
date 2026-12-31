@@ -3,11 +3,11 @@
 | 项 | 内容 |
 |---|---|
 | 文档版本 | v1.0（按现状回填） |
-| 日期 | 2026-12-30 |
+| 日期 | 2026-12-31 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4 未发布增强（615 例全量测试）** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车；HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.22.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 与 GUI 源目录记忆未发布增强（622 例全量测试）** / skill 包 **2.12.15**（含 P1-1 可选增量游标、P1-2 报销交付包升级、P1-3 可携带归档、P1-4 离线文档库索引页与 OCR 侧车、P2-3 检索即报销；HEAD 以仓库为准） |
 | 仓库 | `oracis/wechat-file-organizer-gui`（GitHub）；技能包 `C:/Users/DELL/.workbuddy/skills/wechat-file-organizer` |
-| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`web-manager/`、`web_bridge.py`、615 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
+| 事实来源 | `README.md`、`CHANGELOG.md`、`main.py`、`source_dir.py`、`web-manager/`、`web_bridge.py`、622 例全量测试、2026-12-27《PRD v1.2 草案》对照评审 |
 | 配套文档 | [系统设计](SYSTEM_DESIGN.md)；历史 2.12.1 ClawHub 判据对照见 `D:/wedoc/wechat-file-organizer-2.12.1-clawhub-review.md` |
 
 > **回填口径**：本文不是从零规划的新需求，而是以**已实现、已测试、已发布**的代码为唯一事实源，把产品定位、功能边界、验收标准与取舍写明；与 2026-12-27 讨论过的《PRD v1.2 草案》的差异见 §7。配套系统设计见 `docs/SYSTEM_DESIGN.md`。
@@ -56,11 +56,11 @@
 
 ## 3. 功能需求（按现状）
 
-### 3.1 桌面 GUI（v1.21.0）
+### 3.1 桌面 GUI（v1.22.0）
 
 | 编号 | 需求 | 说明 | 版本 |
 |---|---|---|---|
-| G1 | 自动探测微信目录 | 兼容 `WeChat Files` / `Weixin Files` / `xwechat_files` 及自定义路径；新版微信 `msg\file\YYYY-MM` 自动启用「扫描整个文件夹」 | v1.2 / v1.1 |
+| G1 | 自动探测微信目录并记住手动选择 | 优先级 `WECHAT_FILES_DIR` > 上次点「换个文件夹」选过的目录（仍存在时）> 常见固定目录（含 Windows 其他固定盘及一层包裹目录，如 `D:\wechat files\WeChat Files`）> `~/Documents` 特征扫描；兼容 `WeChat Files` / `Weixin Files` / `xwechat_files` 及自定义路径；新版微信 `msg\file\YYYY-MM` 自动启用「扫描整个文件夹」；记忆目录失效时回退自动探测 | v1.2 / v1.1 / v1.22.0 |
 | G2 | 多账号合并扫描 | 自动探测所有微信根，顶部显示「已合并扫描 N 个微信账号」，文件清单多出「微信账号」列（单账号自动隐藏） | v1.15 |
 | G3 | 三步向导 | ① 选文件夹 → ② 选类型 → ③ 预览并整理；进阶项折叠；启动约 1 秒后自动扫描 | v1.14 / v1.10 |
 | G4 | 归类方案 | 7 种固定方式（类型 / 月份 / 年份 / 类型+月份 / 类型+年份 / 年份+月份 / 类型+年份+月份）+ 实时路径示例；6 类分类勾选 | v1.9 / v1.3 |
@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.21.0"`，随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4 与侧车扫描补强），GUI 功能本身无变化；`dist/WeChatFileOrganizer.exe` 22,528,014 B 已重新打包并完成实机冒烟（GUI 窗口与 `--web-server` 双入口均正常），核验 CArchive 内嵌 `web-manager/` 全部 64 个源文件与仓库逐字节一致、主脚本字节码含 `1.21.0`、`PYZ.pyz` 含 `http.server` 与 `webbrowser`。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.22.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单）。`dist/WeChatFileOrganizer.exe` 22,543,004 B（SHA-256 `3a94f40edb6a06390c3e368043fd8ea7bf884ffaa42ab712deee167ccc895d60`）已重新打包并完成隔离实机冒烟（GUI 窗口与 `--web-server` 双入口均正常，含新增 `POST /api/invoice/checklist`）；核验 CArchive 内嵌 `web-manager/` 全部 57 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.22.0`、`PYZ.pyz` 317 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper` 与 `source_dir`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。
@@ -121,7 +121,7 @@
 
 | 维度 | 基线 |
 |---|---|
-| 自动化测试 | `web-manager/tests/run_all.py` **615 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-31 实测，161.7s）；42 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档、离线文档库索引页与检索即报销 |
+| 自动化测试 | `web-manager/tests/run_all.py` **622 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-31 实测，190.222s / 总耗时 192.7s）；43 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档、离线文档库索引页、检索即报销与 GUI 源目录记忆 |
 | 沙箱隔离 | `test_00_isolation.py` 快照比对条目/大小/mtime，验证状态写入绝不污染真实 `~/.wechat_file_organizer/` |
 | 打包 | `build.bat` 调 PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager,pyzipper,http.server,webbrowser --exclude-module numpy`，本地产出 `dist/WeChatFileOrganizer.exe` |
 | 平台 | Windows 10/11（主平台）、macOS 12+ Apple Silicon（arm64）；Linux 仅 CLI 部分能力 |
@@ -140,7 +140,7 @@
 | 默认一级目录 `项目/客户/合同与商务/财务/学习资料/待处理` | **不采纳** | 与现有 6 类目录（文档/图片/压缩包/视频/音频/其他）及 7 种整理方案不兼容；用户可以自定义输出目录 |
 | §2.2「高置信自动归档覆盖率 ≥70%」与 §15.3「来源未知封顶 0.70 不得高置信」 | **不采纳** | 不读加密库、来源未知时不做自动高置信归档；归属线索只作可解释提示 |
 | 业务键判重只提示不阻断、强制复制禁用硬链接、中置信自动归档默认禁用 | **已满足** | 查重只提示；全程 `copy2` / `_exclusive_copy` 复制不建硬链接；无自动归档 |
-| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 615 例测试 |
+| 单据类型扩展、业务键字段、台账 CSV 附录 B、一键撤销归档、别名映射与可解释线索（「值得做」档） | **全部完成** | v2.10 / v2.11 / v2.12 已落地并纳入 622 例测试 |
 | Web 文档库、加密报销包、保险箱、加密分享、备份恢复、空间分析（草案未写） | **现有卖点，保留** | 草案缺失，属本项目已验证的核心能力 |
 | 可选的定时 / 增量自动扫描（「谨慎做」档） | **已实现（P1-1）** | `organize.py --incremental [--cursor FILE]` 记录 `(路径, mtime_ns, size, sha256)`，只处理新增/变更；默认关闭、不常驻监听、定时由系统计划任务显式调用，仍保持授权根与只读预览前置 |
 | 可携带归档与 SHA-256 完整性校验（对标 Weport 归档库） | **已实现（P1-3）** | 仅覆盖文件资产，不读聊天数据库；导出带清单的独立目录、跨机逐条校验并提示缺失/损坏；导入只读、不扩大授权根 |
@@ -153,5 +153,6 @@
 1. **发布口径**：按 2026-12-31 决定，不做代码签名/公证与 mac 实机验收，维持本地 `build.bat` 打包 + 未签名分发（详见 `README.md` 用户侧打开方式）。
 2. **P1 竞品对标增强**：P1-1 可选增量游标、P1-2 报销交付包升级（事项分组 / 附单关联 / A4 合并打印 HTML → PDF / 标准库多 Sheet xlsx）、P1-3 可携带归档与 SHA-256 完整性校验、P1-4 离线文档库索引页与 OCR 侧车均已完成。均不引入后台常驻监听、外部模型或云端上传。
 3. **P2-3 检索即报销**：`/api/content/search` 关联发票台账，检索结果带金额/事项/主附单角色与可报销汇总；支持按事项一键勾选、勾选驱动统计、全选三态、一键导出报销清单（`POST /api/invoice/checklist`，A4 打印 HTML 或 CSV）与一键生成报销包；不隐式处理未勾选单据。
-4. **文档库增强**：账单/合同到期提醒、项目自定义视图、源-副本腾空间向导（均以授权根守卫为前提）。
-5. **不为静态扫描误报做规避式改写**：回环 HTTP 服务必需关键字导致的 LP1 结构性误报保留说明，不混淆 `http.server` / socket 必需代码。
+4. **GUI 源目录探测与记忆（v1.22.0 已完成）**：`source_dir.py` 统一配置读写与 `last_source_dir` 记忆，覆盖其他 Windows 固定盘与一层包裹路径，避免自定义微信保存位置每次启动都要手动选择。
+5. **文档库增强**：账单/合同到期提醒、项目自定义视图、源-副本腾空间向导（均以授权根守卫为前提）。
+6. **不为静态扫描误报做规避式改写**：回环 HTTP 服务必需关键字导致的 LP1 结构性误报保留说明，不混淆 `http.server` / socket 必需代码。

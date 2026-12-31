@@ -3,9 +3,9 @@
 | 项 | 内容 |
 |---|---|
 | 文档版本 | v1.0（按现状回填） |
-| 日期 | 2026-12-30 |
+| 日期 | 2026-12-31 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.21.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 未发布增强（615 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.22.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3 与 GUI 源目录记忆未发布增强（622 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -53,7 +53,8 @@ flowchart TB
 
 | 文件 | 规模 | 职责 | 备注 |
 |---|---:|---|---|
-| `main.py` | 2,773 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.21.0` | 仅标准库 + 可选 Pillow |
+| `main.py` | 2,740 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.22.0` | 仅标准库 + 可选 Pillow |
+| `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
 | `web-manager/wechat_manager.py` | 5,897 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口 |
@@ -74,7 +75,7 @@ flowchart TB
 
 ### 3.1 扫描 → 预览 → 复制 → 记账 → 撤销
 
-1. **源发现**：`detect_sources()` / `all_source_roots()` 组合自动探测与手动配置；`wechat_receive_roots()` 将读取范围收窄到真实接收子目录（`msg/file`、`FileStorage/File`、`Message/MessageTemp/File`），逐级排除符号链接/junction，并校验落在独立可信根内。
+1. **源发现**：`detect_sources()` / `all_source_roots()` 组合自动探测与手动配置；桌面 GUI 侧由 `source_dir.find_wechat_files_dir()` 产出初始源目录（见 §3.1.2）；`wechat_receive_roots()` 将读取范围收窄到真实接收子目录（`msg/file`、`FileStorage/File`、`Message/MessageTemp/File`），逐级排除符号链接/junction，并校验落在独立可信根内。
 2. **扫描任务**：`scan_worker(opts)` 在独立线程执行「收集 → 过滤 → sha256 比对」，`SCAN_LOCK` + `SCAN_PAUSE_EV` 支持暂停/取消，状态经 `/api/scan/status` 回读。
 3. **预览**：扫描只写内存报告，不产生文件改动。
 4. **复制与去重**：`/api/apply`、`rules_apply()` 对源逐条 `_guard_input()`，创建子目录前 `guard_new_dir()`、创建后与写入前后 `guard_output_dir()` / `guard_destination()` 双重 realpath 校验；复制用 `_exclusive_copy()`（O_EXCL 独占创建，不覆盖、防 TOCTOU），失败保留副本不永久删除；CLI 侧 `_exclusive_copy_from_handle()` 从句柄读并计算 sha256、记录 `(st_dev, st_ino, st_size, st_mtime_ns)`。
@@ -89,6 +90,15 @@ flowchart TB
 2. **命中判定**：`(mtime_ns, size)` 完全一致才跳过哈希与处理；若仅 mtime 变化则重算 sha256，内容未变仍跳过但刷新时间戳；内容/大小变化则进入正常 `records` 流程。
 3. **安全边界**：加载时校验版本与每条 `(int, int, 64 位小写 hex)`，损坏返回 `unreadable` 等原因并 fail-safe 回退全量扫描；逐条 `_within_root(k, auth_roots)` 过滤游标投毒路径；`--apply` 复制失败或已成功回收的源从游标移除，确保下次重试；仅 `--apply` 后原子写（`tmp` + `os.replace`），dry-run 绝不写游标。
 4. **定时口径**：不常驻监听、不随微信启动；由 Windows 任务计划程序 / `launchd` / `cron` 显式调用，首次建议不带 `--apply` 预览。
+
+### 3.1.2 GUI 源目录自动探测与记忆（v1.22.0）
+
+`source_dir.py` 以纯标准库承载桌面 GUI 的源目录探测与记忆，避免自定义微信保存位置每次启动都要点「换个文件夹」：
+
+1. **优先级**：`WECHAT_FILES_DIR` 显式环境变量 > `last_source_dir`（上次手动选过且仍存在的目录）> 常见固定目录 > macOS 沙盒容器 > `~/Documents` 下有限深度 `FileStorage`/`msg` 特征扫描。固定候选包含 Windows 其他固定盘（仅 `DRIVE_FIXED`，排除网络盘/可移动盘）的常见微信目录名及其一层包裹目录（如 `D:\wechat files\WeChat Files`）；**嵌套候选先于浅层**，规避 Windows 大小写不敏感时把外层包裹目录误命中为微信根目录。
+2. **记忆写入与保留**：`main.py` 的 `browse_source()` 在用户点「换个文件夹」选定目录后调用 `save_last_source_dir()`；`_save_config()` 改为先读现有配置再合并写回，防止关闭窗口时用其余设置覆盖抹掉记忆；`read_config()` 与 `find_wechat_files_dir()` 均委托 `source_dir`。
+3. **健壮性**：配置路径 `CONFIG_PATH = ~/.wechat_file_organizer_config.json` 采用 `tmp` + `os.replace` 原子写；配置损坏或 JSON 非法时 fail-safe 返回 `{}`；已记忆目录被删除或失效时自动回退到后续探测层级，不阻塞启动。
+4. **边界**：记忆仅用于桌面 GUI 填充源目录框，不改变 `pathguard` / `_trusted_wechat_roots()` 的独立可信来源判定，也不扩大 Web 端或 CLI 授权根。
 
 ### 3.2 源清理（CLI `--trash` / 桌面清理）
 
@@ -180,7 +190,7 @@ flowchart TB
 
 ## 6. 持久化与状态
 
-全部状态位于 `~` 下，配置路径 `CONFIG_PATH = ~/.wechat_file_organizer_config.json`，其余集中在 `~/.wechat_file_organizer/`：
+全部状态位于 `~` 下，配置路径 `CONFIG_PATH = ~/.wechat_file_organizer_config.json`（含 v1.22.0 新增的 `last_source_dir` 记忆，由 `source_dir.py` 原子读写），其余集中在 `~/.wechat_file_organizer/`：
 
 | 文件 | 格式 | 用途 | 并发保护 |
 |---|---|---|---|
@@ -209,14 +219,14 @@ flowchart TB
 
 ## 8. 打包与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,528,014 B）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,543,004 B，SHA-256 `3a94f40edb6a06390c3e368043fd8ea7bf884ffaa42ab712deee167ccc895d60`）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 57 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 317 模块含 `source_dir` 等；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
 - **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 13 个 Python 模块 + 图标 / 配置示例）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
 ---
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 41 个 `test_*.py`（`test_00` ~ `test_40`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 43 个 `test_*.py`（`test_00` ~ `test_42`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -228,8 +238,10 @@ flowchart TB
 | 报销交付包 | `test_38_reimbursement_delivery.py` | 事项分组优先级、附单关联与金额不重复计数、A4 打印页离线与注入转义、xlsx OOXML 结构与公式注入转义、打包开关与 AES 加密、状态/打包 API |
 | 可携带归档 | `test_39_portable_archive.py` | v2 清单与导出隔离、缺失/同长度篡改/未登记/清单路径逃逸/损坏清单、只读导入与授权根不扩张、政策拒绝、导入恢复与损坏拒恢复、HTTP 全链路 |
 | 离线文档库索引与 OCR 侧车 | `test_40_offline_library.py` | 默认关闭、显式开关生成侧车与离线索引页全文检索、越界/重解析点/覆盖/源文件硬链别名守卫、HTML 转义、Web 索引侧车与导出 API、CLI 三条扫描入口与 Web 文件枚举跳过源目录内误放的 `.ocr.txt` |
+| 检索即报销 | `test_41_search_to_reimburse.py` | 台账关联与事项金额、勾选元数据、清单 HTML/CSV 与附单金额不重复计入、安全门、HTTP 检索→打包与附件下载 |
+| GUI 源目录探测与记忆 | `test_42_gui_source_memory.py` | 记忆读写与保留其他配置、目录失效/配置损坏 fail-safe、探测优先级、其他固定盘候选、Documents 特征回退、`main.py` 接线静态断言 |
 
-**当前基线（2026-12-31 实测）**：`Ran 615 tests in 160.341s — OK`，通过 615 / 失败 0 / 错误 0 / 跳过 0（需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2026-12-31 实测）**：`Ran 622 tests in 190.222s — OK`，通过 622 / 失败 0 / 错误 0 / 跳过 0（总耗时 192.7s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py
