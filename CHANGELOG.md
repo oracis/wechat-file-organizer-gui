@@ -10,6 +10,11 @@
 ## [1.23.1] - 2026-12-31
 
 ### 钩子全链路验证发布（2026-12-31）
+### 移除：docs/ → D:/wedoc 同步镜像功能整体退场（2026-12-31）
+
+- 按用户决定移除：`scripts/sync_docs_to_wedoc.py` 与 `web-manager/tests/test_46_sync_docs.py`（`git rm`）。理由：镜像副本实际价值不大，`D:/wedoc` 不再维护仓库文档镜像。
+- 文档口径回退：全量 670 → 665 例（179.3s 实测），README / PRD / SYSTEM_DESIGN 同步回 665 例 / 46 个 test_*.py（test_00 ~ test_45），SD 测试表删 test_46 行，PRD 范围行去掉同步脚本。
+- `D:/wedoc` 侧：删除镜像产生的 README.md 与 PRD.md；原有四份文档（操作手册、全链路验证、流程图 SVG、竞品对比表）保留为本地文件，不再承诺与仓库同步。文档权威版本仍在仓库 docs/ 与远端。
 ### 工具：同步脚本镜像白名单——README 与 PRD 纳入同步（2026-12-31）
 
 - `scripts/sync_docs_to_wedoc.py`：新增 MIRROR 镜像白名单（`README.md`、`docs/PRD.md` → 目标同名），白名单文件无论目标是否存在都同步——README 在仓库根不在 docs/，同名规则够不着；PRD 首次也要能创建。白名单源文件在 docs/ 同名循环里跳过避免重复列出；目标缺失时清单标注「缺失(新增)」；源文件缺失打印 WARN 跳过。
