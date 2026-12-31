@@ -7,6 +7,18 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+### Web 管理器：PDF 元数据 + 扫描件标记 + 检索标题加权（2026-12-31）
+
+- `web-manager/pdfout.py`：新增 `pdf_meta()` / `pdf_meta_file()`（P2）——解析页数与 `/Info` 字典，Info 定位三路兜底（trailer 字典 → XRef 流字典 → 含 Producer/CreationDate 键集的裸对象启发式），UTF-16BE(BOM) 标题解码、`D:` 日期归一为 `YYYY-MM-DD HH:MM:SS`（月日缺省 01、时分秒缺省 00）；加密/垃圾/超限一律降级 `ok=False` 不抛异常。
+- `web-manager/wechat_manager.py`：索引时 PDF 记录落 `title`/`pages`；检索 AND 匹配域扩到标题（正文或标题任一含全部关键词即命中）、标题全命中加权排前，结果行带 `title`/`pages`；`extract_content()` 对无文本层 PDF 返回 `[无文本层（扫描件）：未提取到可检索文字]` 可解释标记（搜「扫描件」即列出全部无文本层 PDF），加密件单独提示 `[PDF 已加密：无法提取文本]`；新增 `/api/pdfmeta` 端点（`is_safe_preview` 守卫）。`wechat_manager.py` 249,839 字符保持 `test_19` 250000 上限内（第二批长文案外移 `v2strings.MISC_STRINGS`）。
+- `web-manager/invoice.py`：新增 `SCANNED_PDF_MARK`；`scan_files` 把扫描件 PDF 进台账并标 `scanned`/`needs_review`（此前静默失败直接消失）。
+- 前端：详情弹窗对 PDF 异步拉取 `/api/pdfmeta` 显示「页数 · 标题 · 作者 · 创建（加密）」元数据行（`web_app.py`）；内容检索结果对 PDF 显示页数/标题角标（`web_app_v2.py`）；新增词条 `v2.pdf_pages`。PDF 内嵌预览（`<embed>` + sandbox CSP）此前已存在，本轮核实可用。
+- 测试：`tests/test_48_pdfmeta.py`（新增 13 例：三路 Info 定位、UTF-16BE 与日期变体、加密/垃圾/超限降级、扫描件与加密标记、`scan_files` 台账进件、检索标题加权与标题独有命中、端点守卫、前端与词条断言）；`test_28` JS 指纹更新。口径：全量 681 → **694 例**（208.0s，0 失败/0 错误/0 跳过）；README / PRD / SYSTEM_DESIGN 测试口径同步 694 例 / 48 个 `test_*.py`，SD 测试表补 test_48 行、模块表行数与字符数刷新。
+- 技能包：`scripts/` 同步 `pdfout.py`、`invoice.py`、`wechat_manager.py`、`v2strings.py`、`web_app.py`、`web_app_v2.py`，双端 13 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（681 → 694）。
+- 留下批不在本次：无。缩略图（PDF.js 嵌入）经评估**不做**：前端约 +1MB 与静态分析姿态冲突，以元数据角标代替（用户 2026-12-31 决策）。
+- 验证：test_48 13/13 绿；全量 694/694（208.0s）；双端比对逐字节一致；三处 SHA 回读见下一条提交。
+
+
 ### Web 管理器：报销包一键合并 PDF（2026-12-31）
 
 - `web-manager/pdfout.py`（新增，1,465 行，纯标准库）：报销汇总 PDF 原生生成管线——`_TTF` 解析系统中文字体（SimHei/msyh/simsun 等）做保持 gid 编号的 TrueType 子集化，以 Type0/Identity-H/FontFile2 嵌入；`_PdfSource` 手写分词器解析原件 PDF（含 ObjStm 压缩对象流），Catalog→Pages 树取页；`PdfDoc.import_page()` 资源闭包拷贝（字体/图片/XObject 引用重排 + 防环）；排版层 A4 顶部向下流式、页满换页重绘表头、行首闭合标点禁排。加密、超限（单件 30 MB / 60 页，总计 300 页）与解析失败原件跳过并在台账页如实登记，不影响包内其余内容。三重实现级证据：pypdf 结构校验（xref 逐对象偏移精确）、pdfium 渲染目检（中文/ASCII 字距正常、页脚页码注入）、真实第三方 PDF 并入（95 页 0.81s）。

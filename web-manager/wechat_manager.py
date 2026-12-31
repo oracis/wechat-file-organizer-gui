@@ -1382,7 +1382,16 @@ def extract_content(path):
     if ext in OOXML_EXTS:
         return _ooxml_text(path, ext), "ooxml"
     if ext in PDF_EXTS:
-        return _pdf_text(path), "pdf"
+        text = _pdf_text(path)
+        if text:
+            return text, "pdf"
+        try:
+            if pdfout.pdf_meta_file(path).get("encrypted"):
+                return "[PDF 已加密：无法提取文本]", "pdf"
+        except Exception:
+            pass
+        # 扫描件标记：静默失败变可解释结果，搜「扫描件」即可列出全部无文本层 PDF
+        return "[%s：未提取到可检索文字]" % invoice.SCANNED_PDF_MARK, "pdf"
     if ext in IMAGE_EXTS:
         text = ocr_image(path)
         # Windows OCR 常把中文逐字用空格分开，归一化后检索更自然
@@ -1650,6 +1659,7 @@ def index_worker(opts):
                         INDEX["skipped"] += 1
                     continue
                 text, source = extract_content(ap)
+                meta = pdfout.pdf_meta_file(ap) if source == "pdf" else None
                 with INDEX_LOCK:
                     if source == "ocr":
                         INDEX["ocr"] += 1
@@ -1659,7 +1669,9 @@ def index_worker(opts):
                 if text:
                     idx[ap] = {"mtime": st.st_mtime, "size": st.st_size,
                                "name": f["name"], "cat": f.get("cat", "others"),
-                               "text": text[:200000], "source": source, "ts": time.time()}
+                               "text": text[:200000], "source": source, "ts": time.time(),
+                               "title": (meta or {}).get("title", ""),
+                               "pages": (meta or {}).get("pages", 0)}
                     with INDEX_LOCK:
                         INDEX["updated" if old else "added"] += 1
                     if want_sidecar and _in_archive(ap):
@@ -1730,17 +1742,22 @@ def search_content(q, limit=200):
             continue
         text = rec.get("text", "") or ""
         low = text.lower()
-        if not all(t in low for t in terms):
+        title = (rec.get("title") or "").lower()
+        # 标题（PDF 元数据）与正文同为 AND 匹配域；标题全命中加权排序在前
+        if not all(t in low or t in title for t in terms):
             continue
         pos = low.find(terms[0])
         start, end = max(0, pos - 40), min(len(text), pos + 120)
         snippet = _WS_RE.sub(" ", text[start:end]).strip()
         name = rec.get("name") or os.path.basename(ap)
+        t_hit = bool(title) and all(t in title for t in terms)
         out.append({"path": ap, "name": name, "size": rec.get("size", 0),
                     "mtime": rec.get("mtime", 0), "cat": rec.get("cat", "others"),
                     "source": rec.get("source", "text"), "snippet": snippet,
+                    "title": rec.get("title", ""), "pages": rec.get("pages", 0),
+                    "t_hit": t_hit,
                     "sender": sender_of(ap, name)})
-    out.sort(key=lambda x: -x["mtime"])
+    out.sort(key=lambda x: (0 if x.pop("t_hit", False) else 1, -x["mtime"]))
     return out[:limit]
 
 
@@ -4828,7 +4845,6 @@ V2_STRINGS = {
     "v2.src_svg": {"zh": "SVG", "en": "SVG"},
     "v2.tab_backup": {"zh": "备份", "en": "Backup"},
     "v2.backup_sel": {"zh": "备份选中", "en": "Backup selected"},
-    "v2.backup_intro": {"zh": "从「已整理文件」勾选文件后点「备份选中」，或在此按分类快速备份。备份只复制副本，不改动源文件。", "en": "Select files in the Organized tab and click Backup selected, or back up by category here. Backup only copies files; source files are untouched."},
     "v2.backup_dest": {"zh": "备份位置", "en": "Backup location"},
     "v2.backup_dest_ph": {"zh": "留空使用默认备份目录", "en": "Leave empty to use the default folder"},
     "v2.backup_quickcat": {"zh": "按分类备份", "en": "Backup by category"},
@@ -4850,13 +4866,10 @@ V2_STRINGS = {
     "v2.backup_detail": {"zh": "详情", "en": "Details"},
     "v2.backup_restore": {"zh": "恢复", "en": "Restore"},
     "v2.backup_delete": {"zh": "删除", "en": "Delete"},
-    "v2.backup_restore_confirm": {"zh": "恢复到原位置？同名文件会另存为「(1)」，不会覆盖现有文件。", "en": "Restore to the original location? Existing files will not be overwritten; a \"(1)\" copy will be created."},
-    "v2.backup_delete_confirm": {"zh": "删除这份备份？备份目录会移入系统回收站。", "en": "Delete this backup? The folder will be moved to the system Recycle Bin."},
     "v2.backup_restored": {"zh": "已恢复 {n} 个文件", "en": "Restored {n} file(s)"},
     "v2.backup_done": {"zh": "已备份 {n} 个文件", "en": "Backed up {n} file(s)"},
     "v2.backup_deleted": {"zh": "备份已移入回收站", "en": "Backup moved to Recycle Bin"},
     "v2.port_title": {"zh": "可携带归档与完整性校验", "en": "Portable archive & integrity check"},
-    "v2.port_hint": {"zh": "导出独立归档目录（含 SHA-256 清单），可拷贝到另一台设备逐条校验；导入仅做只读校验，不纳入全局授权目录。", "en": "Export a self-contained folder with a SHA-256 manifest to verify on another device. Import is read-only and does not widen global folder access."},
     "v2.port_export": {"zh": "导出归档", "en": "Export archive"},
     "v2.port_verify": {"zh": "校验", "en": "Verify"},
     "v2.port_import": {"zh": "导入校验", "en": "Import & verify"},
@@ -4868,7 +4881,6 @@ V2_STRINGS = {
     "v2.port_result_bad": {"zh": "校验异常：缺失 {m}、损坏 {b}、未登记 {e}、非法 {i}", "en": "Check failed: {m} missing, {b} mismatched, {e} extra, {i} invalid"},
     "v2.port_exported": {"zh": "已导出可携带归档：{n} 个文件", "en": "Exported portable archive: {n} file(s)"},
     "v2.port_registered": {"zh": "已登记归档目录（只读校验）", "en": "Archive folder registered (read-only)"},
-    "v2.port_restore_confirm": {"zh": "从已导入归档恢复到原位置？同名文件会另存为「(1)」，不会覆盖现有文件。", "en": "Restore from the imported archive to original paths? Existing files will not be overwritten."},
     "v2.share_sel": {"zh": "打包分享", "en": "Share as ZIP"},
     "v2.share_quickcat": {"zh": "按分类打包", "en": "Share by category"},
     "v2.share_go": {"zh": "打包该类", "en": "Share category"},
@@ -5097,6 +5109,7 @@ V2_STRINGS = {
 V2_STRINGS.update(reimburse_templates.TPL_STRINGS)
 V2_STRINGS.update(monthly_close.CLOSE_STRINGS)
 V2_STRINGS.update(v2strings.INV_STRINGS)
+V2_STRINGS.update(v2strings.MISC_STRINGS)
 
 
 def _v2t(key, **kwargs):
@@ -5380,6 +5393,11 @@ class Handler(_BaseHandler):
             if not is_safe_preview(p):
                 return self.send_json({"error": "forbidden or missing"})
             return self.send_file(p)
+        if path == "/api/pdfmeta":
+            p = qs.get("path", [""])[0]
+            if not is_safe_preview(p):
+                return self.send_json({"ok": False, "error": "forbidden or missing"})
+            return self.send_json(pdfout.pdf_meta_file(p))
         return self.send_json({"error": "not found"})
 
     def send_file(self, path, content_type=None):

@@ -716,6 +716,117 @@ class _PdfSource:
             return None
 
 
+# ---------------- PDF 元数据提取（P2） ----------------
+
+def _pdf_str(v):
+    """Info 字符串值 → 文本：UTF-16BE(BOM) 优先，UTF-8 次之，latin-1 兜底。"""
+    if isinstance(v, str):
+        return v
+    if not isinstance(v, (bytes, bytearray)):
+        return ""
+    v = bytes(v)
+    if v.startswith(b"\xfe\xff"):
+        try:
+            return v[2:].decode("utf-16-be", "replace")
+        except Exception:
+            return ""
+    try:
+        return v.decode("utf-8")
+    except UnicodeDecodeError:
+        return v.decode("latin-1", "replace")
+
+
+def _pdf_date(v):
+    """D:20261231220732+08'00' → '2026-12-31 22:07:32'；解析不出则原样截断。"""
+    s = _pdf_str(v).strip()
+    m = re.match(r"D?:?(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?", s)
+    if not m:
+        return s[:40]
+    parts = [m.group(1)]                        # 年必填
+    parts += [m.group(i) or "01" for i in (2, 3)]        # 月日缺省 01
+    parts += [m.group(i) or "00" for i in (4, 5, 6)]     # 时分秒缺省 00
+    try:
+        return "%04d-%02d-%02d %02d:%02d:%02d" % tuple(
+            int(x) for x in parts)
+    except Exception:
+        return s[:40]
+
+
+def _find_info(src):
+    """定位 /Info 字典：trailer → XRef 流字典 → 键集启发式兜底。"""
+    for m in re.finditer(rb"trailer\b", src.data):
+        v = _Parser(src.data, m.end()).parse()
+        if isinstance(v, dict) and v.get("Info") is not None:
+            iv = src.resolve(v["Info"])
+            if isinstance(iv, dict):
+                return iv
+    for v in src.objs.values():                    # xref-stream PDF 无 trailer，
+        if isinstance(v, dict) and _name_of(v.get("Type")) == "XRef" \
+                and v.get("Info") is not None:     # /Info 挂在 XRef 流字典上
+            iv = src.resolve(v["Info"])
+            if isinstance(iv, dict):
+                return iv
+    for v, _raw in src.streams.values():           # XRef 字典属流对象：在 streams
+        if isinstance(v, dict) and _name_of(v.get("Type")) == "XRef" \
+                and v.get("Info") is not None:
+            iv = src.resolve(v["Info"])
+            if isinstance(iv, dict):
+                return iv
+    for v in src.objs.values():                    # 兜底：对象库里含 Producer/
+        if isinstance(v, dict) and "Type" not in v \
+                and ("Producer" in v or "CreationDate" in v):
+            return v                               # CreationDate 键的裸字典
+    return {}
+
+
+def _meta_fail(error):
+    return {"ok": False, "pages": 0, "title": "", "author": "", "subject": "",
+            "creator": "", "producer": "", "created": "", "modified": "",
+            "encrypted": False, "error": error}
+
+
+def pdf_meta(data):
+    """解析 PDF 元数据（页数 + /Info 字典），纯计算、失败降级不抛异常。
+
+    返回 {ok, pages, title, author, subject, creator, producer,
+          created, modified, encrypted, error}；加密件仍尽力给出结构信息，
+    调用方按 encrypted 决定展示口径。
+    """
+    try:
+        head = bytes(data[:1024]) if isinstance(data, (bytes, bytearray)) else b""
+        if b"%PDF-" not in head:
+            return _meta_fail("not a pdf")
+        src = _PdfSource(bytes(data))
+        out = _meta_fail("")
+        out["ok"] = True
+        out["encrypted"] = bool(src.encrypted)
+        out["pages"] = len(src.pages())
+        info = _find_info(src)
+        for key, slot in (("Title", "title"), ("Author", "author"),
+                          ("Subject", "subject"), ("Creator", "creator"),
+                          ("Producer", "producer")):
+            if info.get(key) is not None:
+                out[slot] = _pdf_str(src.resolve(info[key]))[:200]
+        if info.get("CreationDate") is not None:
+            out["created"] = _pdf_date(src.resolve(info["CreationDate"]))
+        if info.get("ModDate") is not None:
+            out["modified"] = _pdf_date(src.resolve(info["ModDate"]))
+        return out
+    except Exception as e:
+        return _meta_fail(str(e) or e.__class__.__name__)
+
+
+def pdf_meta_file(path, max_bytes=MAX_SRC_PDF_BYTES):
+    """pdf_meta 的文件版：超限/读盘失败一律降级为 ok=False，不抛异常。"""
+    try:
+        if os.path.getsize(path) > max_bytes:
+            return _meta_fail("file too large")
+        with open(path, "rb") as f:
+            return pdf_meta(f.read())
+    except Exception as e:
+        return _meta_fail(str(e) or e.__class__.__name__)
+
+
 # ---------------- 对象序列化 ----------------
 
 def _ser(v):

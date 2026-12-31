@@ -482,6 +482,9 @@ def analyze(text, name=""):
     }
 
 
+SCANNED_PDF_MARK = "无文本层（扫描件）"
+
+
 def scan_files(paths, extractor, limit=2000, stats=None):
     """批量扫描：extractor(path) -> (text, source)。返回 record 列表（仅发票或疑似）。
 
@@ -505,11 +508,16 @@ def scan_files(paths, extractor, limit=2000, stats=None):
         except Exception:
             text, source = "", ""
         rec = analyze(text or "", "")
+        # 扫描件 PDF：无文本层，静默失败变可解释结果——进台账待核对而非消失
+        if source == "pdf" and SCANNED_PDF_MARK in text:
+            rec["scanned"] = True
+            rec["needs_review"] = True
         # name 交给调用方按 path 填充更准确，这里用 basename 兜底
         rec["name"] = _basename(p)
         rec["path"] = p
         rec["source"] = source or ""
-        if rec["doc_type"] != "other" or rec["is_invoice"] or rec["amount"] is not None:
+        if rec.get("scanned") or rec["doc_type"] != "other" \
+                or rec["is_invoice"] or rec["amount"] is not None:
             out.append(rec)
     return out
 

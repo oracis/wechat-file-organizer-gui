@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 SKILL_DIR = os.path.normpath(os.path.join(
     os.path.expanduser("~"), ".workbuddy", "skills",
     "wechat-file-organizer", "scripts"))
-JS_V2_SHA256 = "6788f9ff25b28ea870bbfbf0810a10aeeb072f69f88cdb318b5b2fb725597a00"
+JS_V2_SHA256 = "657da92531d04b3117e46c8cd7a7f1a3ad95197d5edb372d6e2a0c6bd8c08b73"
 
 
 def _load_skill_organize():

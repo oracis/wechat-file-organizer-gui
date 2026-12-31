@@ -594,9 +594,22 @@ JS = (
     "pan></div>'+\n"
     '    \'<div class="kv export-row"><b>\'+esc(T(\'v2.export\'))+\'</b><span>\'+esc(T(\'v2.export_hint\'))+\' <button id="d'
     'etexport">\'+esc(T(\'v2.export_btn\'))+\'</button></span></div>\'+\n'
+    '    \'<div class="kv" id="detpdfmeta" style="display:none"></div>\'+\n'
     '    \'<div class="pvbox">\'+previewHTML(x.path,x.name)+\'</div>\';\n'
     "  document.getElementById('detstar').textContent=T(isStar(x.path)?'v2.unstar':'v2.star');\n"
     "  document.getElementById('detailmask').classList.add('on');\n"
+    "  if((x.name.split('.').pop()||'').toLowerCase()==='pdf'){\n"
+    "    api('/api/pdfmeta?path='+encodeURIComponent(x.path),function(d){\n"
+    "      var el=document.getElementById('detpdfmeta');if(!el)return;\n"
+    "      if(!d||!d.ok)return;\n"
+    "      var bits=[T('v2.pdf_pages',{n:d.pages||0})];\n"
+    "      if(d.title)bits.push(esc(d.title));\n"
+    "      if(d.author)bits.push(esc(d.author));\n"
+    "      if(d.created)bits.push(esc(d.created));\n"
+    "      if(d.encrypted)bits.push('encrypted');\n"
+    "      el.style.display='';el.innerHTML='<b>PDF</b><span>'+bits.join(' \\u00b7 ')+'</span>';\n"
+    "    });\n"
+    "  }\n"
     '  if(x.clue){renderDetClue(x.clue)}\n'
     "  else if(DETPATH){var dp=DETPATH;api('/api/clue?path='+encodeURIComponent(dp),function(d){if(d.ok&&DETPATH==="
     'dp)renderDetClue(d.clue)})}\n'
