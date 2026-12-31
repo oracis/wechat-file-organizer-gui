@@ -9,10 +9,15 @@
 
 ## [1.23.0] - 2026-12-31
 
+### 打包脚本自动化：版本自动识别与核验内置（2026-12-31）
+
+- `build.bat`：改为自动从 `main.py` 读取 `APP_VERSION`（经 `scripts/package_tool.py version`），升版本号不再需要改打包脚本；打包失败与核验失败均非零退出；产物在 `dist/WeChatFileOrganizer.exe` 之外自动复制带版本副本 `dist/WeChatFileOrganizer-<版本>.exe`；新增 `--nopause` 参数供脚本化/自动化调用（结尾不停顿），并 `cd /d "%~dp0"` 支持从任意目录调用。
+- `scripts/package_tool.py`（新增，仅标准库）：`version` 打印 APP_VERSION；`verify` 按 v1.23.0 起固化的验收口径自动核验 onefile exe——CArchive 内嵌 `web-manager/*.py` 与仓库逐字节一致、主脚本字节码含当前版本号、`PYZ-00.toc` 含动态导入与双端共享模块（`http.server`/`webbrowser`/`wechat_manager`/`pyzipper`/`source_dir`/`monthly_close`/`reimburse_templates`），并输出体积与 SHA-256，任一项不过退出码 1。此前这套核验靠手工逐步执行，现随每次打包自动完成。
+- 实测：`build.bat --nopause` 端到端通过（版本识别 1.23.0 → 打包 → 核验 62 文件逐字节一致 / 字节码含 1.23.0 / PYZ 7/7 → 副本生成）；带版本副本与主产物逐字节一致；新产物 `--web-server` 冒烟 401 守卫生效。README 打包段与 PRD 打包行同步。
 ### 重打包 v1.23.0：exe 纳入事项模板三刀、月度封账与 P1/P2/P3 三级安全加固（2026-12-31）
 
 - `main.py`：`APP_VERSION` 升至 1.23.0，顶部版本说明补 v1.23.0 条目（三刀 + 月度封账 + 三级加固 + 665 例测试口径）。
-- 重打包并核验：`dist/WeChatFileOrganizer.exe` 22,643,065 B（SHA-256 `03411963f5873a9df3362a4aad8c690d7757e29f43c6eaaec5c100fc357b5314`）；CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 与仓库逐字节一致；主脚本字节码含 `1.23.0`；`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close`、`reimburse_templates`；`--web-server` 冒烟通过（回环 8765 正常启动，未授权请求统一 401）。
+- 重打包并核验：`dist/WeChatFileOrganizer.exe` 22,641,644 B（SHA-256 `e97664d86cc5459594681175fffc727bb99eb96982b883acb27ba1b1febc4ed4`；PyInstaller 重建会因内嵌时间戳使 SHA 变化，以核验输出为准）；CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 与仓库逐字节一致；主脚本字节码含 `1.23.0`；`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close`、`reimburse_templates`；`--web-server` 冒烟通过（回环 8765 正常启动，未授权请求统一 401）。
 - `README.md`：测试例数 653 → 665，macOS pkg 示例版本号对齐 1.23.0；`docs/PRD.md`、`docs/SYSTEM_DESIGN.md`：代码基线、测试口径（665 例 / 164.0s / 46 个测试文件）、main.py 行数与 exe 证据同步。
 
 

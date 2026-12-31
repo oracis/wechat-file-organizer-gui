@@ -247,7 +247,7 @@ build\venv\Scripts\pyinstaller --onefile --windowed --name WeChatFileOrganizer -
 
 > `--exclude-module numpy` 用于去掉 Pillow 间接带入的 numpy（本工具不用，可省约 12MB）；`--hidden-import http.server` / `webbrowser` 是动态导入所需，缺了会导致 `--web-server` 启动报 `ModuleNotFoundError`（详见 `build.bat`）。
 
-产物在 `dist\WeChatFileOrganizer.exe`。
+`build.bat` 会自动从 `main.py` 读取 `APP_VERSION` 命名产物并内置核验（内嵌 `web-manager/` 源逐字节一致、字节码版本、PYZ 模块覆盖，任一项不过即失败退出），产物在 `dist\WeChatFileOrganizer.exe`，并复制一份 `dist\WeChatFileOrganizer-<版本>.exe`；脚本化调用加 `--nopause` 参数（如 `build.bat --nopause`）。
 
 > 注意：WorkBuddy 自带的精简 Python 没有 tkinter，打包请用自己的系统 Python。
 

@@ -110,7 +110,7 @@
 
 ## 5. 版本与发布口径
 
-- **GUI**：`main.py` 中 `APP_VERSION = "1.23.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单、事项模板三刀、月度封账与 P1/P2/P3 三级安全加固）。`dist/WeChatFileOrganizer.exe` 22,643,065 B（SHA-256 `03411963f5873a9df3362a4aad8c690d7757e29f43c6eaaec5c100fc357b5314`）已重新打包并完成 `--web-server` 冒烟（回环服务正常启动、未授权请求统一 401 拒绝）；核验 CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.23.0`、`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close` 与 `reimburse_templates`。
+- **GUI**：`main.py` 中 `APP_VERSION = "1.23.0"`；新增 `source_dir.py` 增强微信目录自动探测并记住上次手动选过的目录；随包 Web 管理器同步至当前主线（v2.12.15 + P1-1～P1-4、P2-3 检索即报销与勾选优化/一键导出清单、事项模板三刀、月度封账与 P1/P2/P3 三级安全加固）。`dist/WeChatFileOrganizer.exe` 22,641,644 B（SHA-256 `e97664d86cc5459594681175fffc727bb99eb96982b883acb27ba1b1febc4ed4`，重建会因内嵌时间戳变化，核验由 `scripts/package_tool.py` 自动执行）已完成 `--web-server` 冒烟（回环服务正常启动、未授权请求统一 401 拒绝）；核验 CArchive 内嵌 `web-manager/` 全部 62 个 `.py` 源文件与仓库逐字节一致、主脚本字节码含 `1.23.0`、`PYZ.pyz` 320 个模块含 `http.server`、`webbrowser`、`wechat_manager`、`pyzipper`、`source_dir`、`monthly_close` 与 `reimburse_templates`。
 - **skill 包**：`SKILL.md` / `manifest.yaml` 均为 `2.12.15`；10 个共享模块与 GUI 仓 `web-manager/` 逐字节一致，`i18n.py` 各自保留端侧独有词条。
 - **分发主渠道**：GitHub Releases（Windows 单文件 exe、macOS Apple Silicon `.pkg`/`.zip`）+ SkillHub。GitHub 技能源码仓 `oracis/wechat-file-organizer` 不作为发布源（沿用 2026-12-27 决策）。
 - **ClawHub**：用户 2026-12-29 决策不再为该平台做规避式改写或追加版本；2.12.14 为最后提交版本，剩余 `aig` 0 条、结构性 LP1 误报保留说明。后续以 SkillHub 与 GitHub 主仓为准。
@@ -123,7 +123,7 @@
 |---|---|
 | 自动化测试 | `web-manager/tests/run_all.py` **665 例通过，0 失败 / 0 错误 / 0 跳过**（2026-12-31 实测，164.0s）；46 个 `test_*.py` 覆盖单元、持久化、HTTP、安全边界、AST 断言、端到端、前端一致性、可选增量游标、报销交付包、可携带归档、离线文档库索引页、检索即报销、GUI 源目录记忆、事项模板第一、二、三刀与月度封账 |
 | 沙箱隔离 | `test_00_isolation.py` 快照比对条目/大小/mtime，验证状态写入绝不污染真实 `~/.wechat_file_organizer/` |
-| 打包 | `build.bat` 调 PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager,pyzipper,http.server,webbrowser --exclude-module numpy`，本地产出 `dist/WeChatFileOrganizer.exe` |
+| 打包 | `build.bat` 调 PyInstaller `--onefile --windowed`，`--add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager,pyzipper,http.server,webbrowser --exclude-module numpy`；自动读取 `main.py` 的 `APP_VERSION` 命名带版本副本 `dist/WeChatFileOrganizer-<版本>.exe`，打包后由 `scripts/package_tool.py` 自动核验（内嵌源逐字节、字节码版本、PYZ 模块），不过即失败退出 |
 | 平台 | Windows 10/11（主平台）、macOS 12+ Apple Silicon（arm64）；Linux 仅 CLI 部分能力 |
 | 发布口径（2026-12-31 决定） | 个人开源免费工具、非商业软件：**不实施** Windows Authenticode 签名、macOS Apple 签名与公证，也不实施 `docs/macos-port-plan.md` §8 的 8 项 mac 实机验收；维持本地 `build.bat` 打包 + 未签名分发（用户侧「仍要运行 / 解除锁定 / 右键打开」） |
 
