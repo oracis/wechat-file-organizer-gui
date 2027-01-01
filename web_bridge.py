@@ -21,11 +21,66 @@ import subprocess
 
 HOST = "127.0.0.1"
 PORT = 8765
+ENV_HOST = "WFOM_HOST"
+ENV_PORT = "WFOM_PORT"
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 WEB_ARG = "--web-server"
 
 
-def server_url():
-    return "http://%s:%d/" % (HOST, PORT)
+def _format_host(host):
+    """IPv6 字面量放进 URL 时加方括号。"""
+    return "[%s]" % host if ":" in host and not host.startswith("[") else host
+
+
+def parse_address(argv=None, environ=None):
+    """解析监听地址：命令行 --host/--port 优先于 WFOM_HOST/WFOM_PORT。
+
+    仅接受回环地址与 1..65535 端口，防止误绑对外网卡；非法值抛 ValueError。
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ if environ is None else environ
+    host = (env.get(ENV_HOST) or HOST).strip() or HOST
+    raw_port = (env.get(ENV_PORT) or "").strip()
+    port = PORT
+    if raw_port:
+        if not raw_port.isdigit():
+            raise ValueError("invalid port: %s" % raw_port)
+        port = int(raw_port)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--host" or a.startswith("--host="):
+            host = (a[7:] if a.startswith("--host=")
+                    else args[i + 1] if i + 1 < len(args) else "").strip()
+            if a == "--host":
+                i += 1
+        elif a == "--port" or a.startswith("--port="):
+            raw_port = (a[7:] if a.startswith("--port=")
+                        else args[i + 1] if i + 1 < len(args) else "").strip()
+            if not raw_port.isdigit():
+                raise ValueError("invalid port: %s" % raw_port)
+            port = int(raw_port)
+            if a == "--port":
+                i += 1
+        i += 1
+    if host not in LOCAL_HOSTS:
+        raise ValueError("invalid host (loopback only): %s" % host)
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid port (1..65535): %d" % port)
+    return host, port
+
+
+def effective_address():
+    """供 GUI 桥接使用的当前地址；参数非法时回退默认，避免桌面启动崩溃。"""
+    try:
+        return parse_address()
+    except ValueError:
+        return HOST, PORT
+
+
+def server_url(host=None, port=None):
+    h, p = effective_address()
+    return "http://%s:%d/" % (_format_host(host or h), port or p)
 
 
 def is_frozen():
@@ -96,12 +151,17 @@ def read_token():
         return None
 
 
-def build_launch_cmd():
-    """构造启动 Web 服务子进程的 argv。"""
+def build_launch_cmd(host=None, port=None):
+    """构造启动 Web 服务子进程的 argv；自定义地址显式透传给子进程。"""
+    eh, ep = effective_address()
+    h, p = host or eh, port or ep
+    args = [WEB_ARG]
+    if (h, p) != (HOST, PORT):
+        args += ["--host", h, "--port", str(p)]
     if is_frozen():
         # 打包态：sys.executable 就是本 exe 自身
-        return [sys.executable, WEB_ARG]
-    return [sys.executable, main_script(), WEB_ARG]
+        return [sys.executable] + args
+    return [sys.executable, main_script()] + args
 
 
 def _popen_kwargs():
@@ -166,6 +226,9 @@ def run_web_server():
     在独立子进程里执行，先把 web-manager/ 置顶 sys.path，并清掉主程序已
     import 的同名模块，确保加载到 web-manager 自家的 i18n.py / vault.py。
     """
+    host, port = parse_address()
+    os.environ[ENV_HOST] = host
+    os.environ[ENV_PORT] = str(port)
     import runpy
     wd = web_base_dir()
     if wd not in sys.path:

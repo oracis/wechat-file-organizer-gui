@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEBMGR = os.path.dirname(HERE)          # web-manager/
@@ -220,6 +221,127 @@ class TestCmdlineRoute(unittest.TestCase):
         # wechat_manager.py 用 importlib 动态解析 http.server，web_bridge.py 用 __import__ 打开浏览器
         self.assertIn("--hidden-import http.server", bat)
         self.assertIn("--hidden-import webbrowser", bat)
+
+
+class TestAddressArgs(unittest.TestCase):
+    """--host/--port 与 WFOM_HOST/WFOM_PORT 贯穿桥接与服务。"""
+
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items()
+               if k not in (wb.ENV_HOST, wb.ENV_PORT)}
+        self._patcher = mock.patch.dict(os.environ, env, clear=True)
+        self._patcher.start()
+
+    def tearDown(self):
+        self._patcher.stop()
+
+    def test_defaults(self):
+        self.assertEqual(wb.parse_address([]), ("127.0.0.1", 8765))
+        self.assertEqual(wb.server_url(), "http://127.0.0.1:8765/")
+        self.assertEqual(wb.build_launch_cmd(),
+                         [sys.executable, wb.main_script(), wb.WEB_ARG])
+
+    def test_port_flag_space_and_equals(self):
+        for args in (["--port", "18766"], ["--port=18766"]):
+            self.assertEqual(wb.parse_address(args), ("127.0.0.1", 18766))
+
+    def test_env_and_flag_precedence(self):
+        os.environ[wb.ENV_HOST] = "localhost"
+        os.environ[wb.ENV_PORT] = "18767"
+        self.assertEqual(wb.parse_address([]), ("localhost", 18767))
+        self.assertEqual(wb.server_url(), "http://localhost:18767/")
+        self.assertEqual(wb.parse_address(["--port", "18766"]),
+                         ("localhost", 18766))
+
+    def test_ipv6_host_url_brackets(self):
+        self.assertEqual(wb.parse_address(["--host", "::1", "--port", "18766"]),
+                         ("::1", 18766))
+        self.assertEqual(wb.server_url("::1", 18766), "http://[::1]:18766/")
+
+    def test_rejects_non_loopback_and_bad_port(self):
+        for args in (["--host", "0.0.0.0"], ["--host", "example.com"],
+                     ["--port", "0"], ["--port", "65536"],
+                     ["--port", "abc"], ["--port"], ["--host"]):
+            with self.assertRaises(ValueError):
+                wb.parse_address(args)
+        os.environ[wb.ENV_PORT] = "not-a-port"
+        with self.assertRaises(ValueError):
+            wb.parse_address([])
+        # GUI 桥接容错回退，不让非法环境参数打断桌面启动
+        self.assertEqual(wb.effective_address(), ("127.0.0.1", 8765))
+
+    def test_launch_cmd_carries_custom_address(self):
+        os.environ[wb.ENV_PORT] = "18766"
+        cmd = wb.build_launch_cmd()
+        self.assertEqual(cmd[cmd.index(wb.WEB_ARG) + 1:],
+                         ["--host", "127.0.0.1", "--port", "18766"])
+
+    def test_run_web_server_passes_address_to_child_namespace(self):
+        calls = []
+        saved = dict(sys.modules)
+        try:
+            with mock.patch.object(wb.sys, "argv",
+                                   ["main.py", "--web-server", "--port", "18766"]), \
+                 mock.patch("runpy.run_path",
+                            side_effect=lambda *a, **k: calls.append(a)):
+                wb.run_web_server()
+        finally:
+            sys.modules.clear()
+            sys.modules.update(saved)
+        self.assertEqual(os.environ[wb.ENV_HOST], "127.0.0.1")
+        self.assertEqual(os.environ[wb.ENV_PORT], "18766")
+        self.assertEqual(calls, [(wb.web_script(),)])
+
+    def test_service_listens_on_custom_port(self):
+        """子进程隔离导入，验证 WFOM_PORT 真正改变监听端口且 /api/health 可达。"""
+        import socket
+        import subprocess
+        import time
+        import urllib.request
+
+        with socket.socket() as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            port = probe_sock.getsockname()[1]
+        code = r"""
+import json, os, sys, threading, time, urllib.request
+from unittest import mock
+os.environ["WFOM_HOST"] = "127.0.0.1"
+os.environ["WFOM_PORT"] = str(%d)
+sys.path.insert(0, %r)
+import wechat_manager as m
+real = m._ThreadingServer
+holder = {}
+def capture(*a, **kw):
+    s = real(*a, **kw)
+    holder["srv"] = s
+    return s
+with mock.patch.object(m, "_ThreadingServer", capture), \
+     mock.patch.object(m, "save_access_token"), \
+     mock.patch.object(m, "clear_access_token"), \
+     mock.patch.object(m, "_open_local_url"):
+    t = threading.Thread(target=m.main, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 5
+    ok = False
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%%d/api/health" %% m.PORT,
+                                        timeout=0.4) as r:
+                ok = json.loads(r.read().decode()).get("ok") is True
+                if ok:
+                    break
+        except Exception:
+            time.sleep(0.05)
+    if "srv" in holder:
+        holder["srv"].shutdown()
+        holder["srv"].server_close()
+    print("RESULT", ok, m.HOST, m.PORT, flush=True)
+    sys.exit(0 if ok else 1)
+""" % (port, WEBMGR)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                           text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("RESULT True 127.0.0.1 %d" % port, r.stdout)
 
 
 if __name__ == "__main__":

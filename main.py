@@ -63,6 +63,9 @@
            一次性高危确认与系统回收站清理）、官方导出发送人映射 CSV 导入（仅作可解释线索）、
            PDF 引擎状态/降级原因与逐页只读复核、账单/合同到期提醒与项目自定义视图；
            基线词条外移 v2strings.py，760 例全量测试，APP_VERSION 升至 1.25.0。
+- v1.25.1：修复 `--web-server --port` 失效（P0）——桥接与 Web 服务统一解析
+           `--host/--port` 及 `WFOM_HOST/WFOM_PORT`，仅允许回环地址，监听、探测、
+           启动子进程与引导 URL 全部跟随自定义端口；768 例全量测试。
 """
 import os
 import re
@@ -91,7 +94,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.0"
+APP_VERSION = "1.25.1"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

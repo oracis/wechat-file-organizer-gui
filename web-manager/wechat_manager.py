@@ -49,10 +49,16 @@ import p2_api  # P2 扩展路由（腾空间向导 / 别名 CSV / PDF 状态 / �
 
 # ---------------- 配置 ----------------
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".wechat_file_organizer_config.json")
-HOST = "127.0.0.1"
-PORT = 8765
 # 仅接受本机回环 Host（防 DNS rebinding）；写操作还需同源 CSRF 令牌。
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+# 桌面桥接 --host/--port（或 WFOM_HOST/WFOM_PORT）透传；非法值回退默认回环 8765。
+HOST = os.environ.get("WFOM_HOST", "127.0.0.1").strip() or "127.0.0.1"
+try:
+    PORT = int(os.environ.get("WFOM_PORT", "8765"))
+except ValueError:
+    PORT = 8765
+if HOST not in LOCAL_HOSTS or not 1 <= PORT <= 65535:
+    HOST, PORT = "127.0.0.1", 8765
 # 每次启动随机生成，注入首页后由前端在请求头回传；测试可用环境变量固定。
 CSRF_TOKEN = os.environ.get("WFOM_CSRF_TOKEN") or secrets.token_urlsafe(24)
 # v2.9.1 访问令牌：回环端口在部分系统（如 Windows）对本机其他账号同样可达，
@@ -5513,7 +5519,8 @@ class Handler(_BaseHandler):
 def _service_already_running():
     """进程内 socket 探测回环服务是否已监听，替代启动器中的外部诊断命令。"""
     import socket
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s = socket.socket(socket.AF_INET6 if ":" in HOST else socket.AF_INET,
+                      socket.SOCK_STREAM)
     s.settimeout(0.4)
     try:
         return s.connect_ex((HOST, PORT)) == 0
