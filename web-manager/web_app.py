@@ -188,18 +188,22 @@ JS = (
     '    };\n'
     '  });\n'
     '}\n'
-    "function toast(s){var t=document.getElementById('toast');t.textContent=s;t.className='show';clearTimeout(t._t)"
-    ";t._t=setTimeout(function(){t.className=''},2200)}\n"
+    "function toast(s,ms){var t=document.getElementById('toast');t.textContent=s;t.className='show';clearTimeout(t._t)"
+    ";t._t=setTimeout(function(){t.className=''},ms||2200)}\n"
     "function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return ("
     "n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}\n"
     "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').re"
     'place(/"/g,\'&quot;\').replace(/\'/g,\'&#39;\')}\n'
     "function authHeaders(extra){var h={'X-Session-Token':TOKEN};if(extra)for(var k in extra)h[k]=extra[k];return h}\n"
-    "function api(u,cb){API(u,{headers:authHeaders({'X-CSRF-Token':CSRF})}).then(function(r){return r.json()}).then(cb).catch("
-    "function(){toast(T('web.err_request'))})}\n"
+    "function reqErr(e){if(e&&e.status===401)return T('web.err_session');if(e&&e.status===403)return T('web.err_forbidden');"
+    "if(e&&e.name==='TypeError')return T('web.err_service_down');return T('web.err_request')}\n"
+    "function api(u,cb){API(u,{headers:authHeaders({'X-CSRF-Token':CSRF})}).then(function(r){\n"
+    "  if(r.status===401||r.status===403)throw {status:r.status};\n"
+    "  return r.json()}).then(cb).catch(function(e){toast(reqErr(e),4200)})}\n"
     "function post(u,data,cb,fail){API(u,{method:'POST',headers:authHeaders({'Content-Type':'application/json',"
-    "'X-CSRF-Token':CSRF}),body:JSON.stringify(data||{})}).then(function(r){return r.json()}).then(cb).catch("
-    "function(){if(fail)fail();toast(T('web.err_request'))})}\n"
+    "'X-CSRF-Token':CSRF}),body:JSON.stringify(data||{})}).then(function(r){\n"
+    "  if(r.status===401||r.status===403)throw {status:r.status};\n"
+    "  return r.json()}).then(cb).catch(function(e){if(fail)fail();toast(reqErr(e),4200)})}\n"
     "function dangerConfirm(action,key,cb){post('/api/danger/confirm',{action:action,key:key},function(d){if(d.ok&&"
     "d.confirm_token)cb(d.confirm_token);else toast(d.error||T('web.err_fail'))})}\n"
     "function fmtTime(ts){var d=new Date(ts*1000);return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+("

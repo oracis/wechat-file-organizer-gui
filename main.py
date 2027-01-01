@@ -77,6 +77,8 @@
            778 例全量测试（零跳过）。
 - v1.25.5：`pdfocr.py` 优先导入 `pymupdf`、老版本回退 `fitz`，消除 PyMuPDF 2.x
            的 `import fitz` 弃用警告；780 例全量测试（零跳过）。
+- v1.25.6：细化前端请求失败提示——区分服务未运行、会话过期/服务重启与访问
+           被拒绝，附可操作刷新指引并延长提示展示；783 例全量测试（零跳过）。
 """
 import os
 import re
@@ -105,7 +107,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.5"
+APP_VERSION = "1.25.6"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

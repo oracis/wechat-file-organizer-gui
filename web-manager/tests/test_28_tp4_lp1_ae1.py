@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 SKILL_DIR = os.path.normpath(os.path.join(
     os.path.expanduser("~"), ".workbuddy", "skills",
     "wechat-file-organizer", "scripts"))
-JS_V2_SHA256 = "36c8317c10ec8dfd201411380151e6ca3d16ac11713f2700eb479e438c82e0ea"
+# 1.25.6：downloadAPI / downloadPostAPI 失败提示改走 reqErr（服务未运行 / 会话过期 / 访问拒绝）
+JS_V2_SHA256 = "e34f3ad58f8cf5882eae906936f95b9fbb9e6445847cc73dbd6a956de295dcfa"
 
 
 def _load_skill_organize():

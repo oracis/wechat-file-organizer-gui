@@ -998,6 +998,18 @@ STRINGS.update({
 
     # 提示 / 确认 / 错误
     "web.err_request": {"zh": "请求失败", "en": "Operation failed"},
+    "web.err_service_down": {
+        "zh": "无法连接本地服务，请确认服务已启动后刷新页面",
+        "en": "Cannot reach the local service — make sure it is running, then refresh",
+    },
+    "web.err_session": {
+        "zh": "会话已过期或服务已重启，请刷新页面重新打开",
+        "en": "Session expired or service restarted — refresh to reopen",
+    },
+    "web.err_forbidden": {
+        "zh": "访问被拒绝，请刷新页面重试",
+        "en": "Access denied — refresh and try again",
+    },
     "web.err_open": {"zh": "打开失败", "en": "Failed to open"},
     "web.err_locate": {"zh": "定位失败", "en": "Failed to locate"},
     "web.err_fail": {"zh": "失败", "en": "Failed"},

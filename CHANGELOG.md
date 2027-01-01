@@ -7,6 +7,10 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.25.6] - 2027-01-01
+
+细化前端请求失败提示，替换笼统的「请求失败」：服务停止/连接中断提示「无法连接本地服务，请确认服务已启动后刷新页面」，401 提示「会话已过期或服务已重启，请刷新页面重新打开」，403 提示「访问被拒绝，请刷新页面重试」，其余错误保留兜底文案；`api()`/`post()` 与下载接口统一在 `reqErr()` 分流并把提示展示延长至 4.2s。`i18n.py` 新增 `web.err_service_down` / `web.err_session` / `web.err_forbidden` 中英词条（技能包 i18n 同步补齐）。`test_53_request_errors.py` 新增 3 例（含 node 运行时行为断言），`test_28_tp4_lp1_ae1.py` 同步 JS_V2 冻结哈希；全量测试 780 → 783 例（783 通过 / 0 失败 / 0 错误 / 0 跳过，195.7s）。明细见本轮提交。
+
 ## [1.25.5] - 2027-01-01
 
 消除 PyMuPDF 2.x 的 `import fitz` 弃用警告：`web-manager/pdfocr.py` 新增 `_pymupdf()` 优先 `import pymupdf`、老版本 PyMuPDF 回退 `import fitz`，`available()` 与 `_fitz_pngs()` 统一改走该函数，渲染器口径与行为不变；`test_49_pdfocr.py` 增 2 例（导入顺序静态断言 + `_pymupdf()` 无 FutureWarning）。`python -W error::FutureWarning` 实测 `available()` 返回 `pymupdf`、警告列表为空。全量测试 778 → 780 例（780 通过 / 0 失败 / 0 错误 / 0 跳过，194.2s）。明细见本轮提交。

@@ -919,15 +919,18 @@ _JS_V2_P9 = (
     '  },done);\n'
     '};\n'
     'function downloadAPI(u,fn){\n'
-    '  API(u,{headers:authHeaders()}).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){\n'
+    '  API(u,{headers:authHeaders()}).then(function(r){\n'
+    '    if(r.status===401||r.status===403)throw {status:r.status};\n'
+    '    if(!r.ok)throw 0;return r.blob()}).then(function(b){\n'
     "    var a=document.createElement('a'),url=URL.createObjectURL(b);\n"
     '    a.href=url;a.download=fn;document.body.appendChild(a);a.click();\n'
     '    setTimeout(function(){try{URL.revokeObjectURL(url)}catch(e){}a.remove()},1500);\n'
-    "  }).catch(function(){toast(T('web.err_request'))});\n"
+    '  }).catch(function(e){toast(reqErr(e),4200)});\n'
     '}\n'
     'function downloadPostAPI(u,body,cb){\n'
     "  API(u,{method:'POST',headers:authHeaders({'Content-Type':'application/json',\n"
     "    'X-CSRF-Token':CSRF}),body:JSON.stringify(body||{})}).then(function(r){\n"
+    '    if(r.status===401||r.status===403)throw {status:r.status};\n'
     '    if(!r.ok)throw 0;\n'
     "    var cd=r.headers.get('Content-Disposition')||'';\n"
     "    var tag='filename*=UTF-8'+String.fromCharCode(39,39),i=cd.indexOf(tag);\n"
@@ -938,7 +941,7 @@ _JS_V2_P9 = (
     '    a.href=url;a.download=o.name;document.body.appendChild(a);a.click();\n'
     '    setTimeout(function(){try{URL.revokeObjectURL(url)}catch(e){}a.remove()},1500);\n'
     '    if(cb)cb(o.name);\n'
-    "  }).catch(function(){toast(T('web.err_request'))});\n"
+    "  }).catch(function(e){toast(reqErr(e),4200)});\n"
     '}\n'
     "document.getElementById('invreport').onclick=function(){downloadAPI('/api/invoice/report','invoice-report.html')};\n"
     "document.getElementById('invledgercsv').onclick=function(){downloadAPI('/api/invoice/ledger.csv','ledger.csv')};\n"
