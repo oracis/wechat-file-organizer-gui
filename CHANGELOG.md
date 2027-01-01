@@ -7,6 +7,14 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.25.4] - 2027-01-01
+
+P0 两项全部收口（`--port` 失效已于 1.25.1 修复，本轮补齐「端口占用误判 + 启动失败无诊断」）：
+
+- `web-manager/wechat_manager.py`：`_service_already_running()` 由 `socket.connect_ex((HOST, PORT)) == 0` 改为探测 `GET /api/health` 的服务指纹（`ok: true` 且 `service == "wechat-file-organizer"`），端口被其他程序占用时不再误判为本服务已运行；`main()` 在 `_ThreadingServer` 绑定失败（如 `WinError 10048/10013`）时向 stderr 打印中文诊断，指明地址、端口及 `--port <端口>` / `WFOM_PORT=<端口>` 换端口办法并以 rc=2 退出，且仅在绑定成功之后调用 `save_access_token()`，避免覆盖同机运行中实例的令牌文件；新增 `_url_host()` 支持 IPv6 URL 方括号。
+- `web_bridge.py`：`probe()` 在对端带 `service` 字段时校验本服务指纹；`_popen_kwargs()` 将子进程 stdout/stderr 由 `DEVNULL` 改为 `PIPE`/`STDOUT`，`launch()` 用守护线程收集输出（末尾 1200 字符诊断），检测子进程提前退出立即返回 `exited rc=…: <诊断>` 而非干等到超时，超时也附输出；诊断经 `open_full_manager()` 直达 GUI 错误弹窗与日志。
+- 测试：新增 `web-manager/tests/test_52_port_diagnostics.py` 8 例（服务指纹区分、占用端口诊断且不写令牌、同实例只开浏览器、桥接 PIPE 捕获、提前退出/超时诊断、指纹探测），并以真实子进程验证占用端口 rc=2 与桥接 `exited rc=2` 诊断透传。全量测试 770 → **778 例**（778 通过 / 0 失败 / 0 错误 / 0 跳过，195.2s）。明细见本轮提交。
+
 ## [1.25.3] - 2027-01-01
 
 补齐 PDF 渲染器（PyMuPDF 2.3）并修正引擎状态误报：`/api/p2/pdf/status` 的 `no_renderer` 消失；同时修正 `p2_api.py` 把需要路径参数的 `ocr_image` 识别函数当探测器无参调用导致 `no_ocr` 恒为误报的问题，改为探测 `ocr_engine()`，在线状态现为 `ready: true / reasons: []`。770 例全量测试（770 通过 / 0 失败 / 0 错误 / 0 跳过）。明细见本轮提交。

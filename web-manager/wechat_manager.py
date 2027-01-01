@@ -5516,27 +5516,63 @@ class Handler(_BaseHandler):
         return self.send_json({"error": "not found"})
 
 
-def _service_already_running():
-    """进程内 socket 探测回环服务是否已监听，替代启动器中的外部诊断命令。"""
-    import socket
-    s = socket.socket(socket.AF_INET6 if ":" in HOST else socket.AF_INET,
-                      socket.SOCK_STREAM)
-    s.settimeout(0.4)
+def _url_host(host):
+    """把监听 Host 转为 URL 可用形式（IPv6 字面量加方括号）。"""
+    return host if host.startswith("[") else ("[%s]" % host if ":" in host else host)
+
+
+def _service_already_running(opener=None):
+    """通过 /api/health 服务指纹判断本服务是否已在跑，而非仅看端口能否连上。
+
+    socket.connect_ex((HOST, PORT)) == 0 只说明端口被监听；若 8765 被其他程序
+    占用，会被误判成「本服务已运行」并直接打开浏览器（页面 404/拒绝，看不到
+    任何原因）。健康检查返回本服务专用的 service 指纹，才能可靠区分。
+    """
+    import urllib.request
+    url = f"http://{_url_host(HOST)}:{PORT}/api/health"
+    resp = None
     try:
-        return s.connect_ex((HOST, PORT)) == 0
+        fn = opener or urllib.request.urlopen
+        resp = fn(url, timeout=0.6)
+        code = getattr(resp, "status", None)
+        if code is None and hasattr(resp, "getcode"):
+            code = resp.getcode()
+        if int(code or 0) != 200:
+            return False
+        raw = resp.read()
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        data = json.loads(raw)
+        return (isinstance(data, dict) and data.get("ok") is True
+                and data.get("service") == "wechat-file-organizer")
+    except Exception:
+        return False
     finally:
-        s.close()
+        if resp is not None and hasattr(resp, "close"):
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def main():
+    base_url = f"http://{_url_host(HOST)}:{PORT}/"
     if _service_already_running():
-        print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
-        _open_local_url(f"http://{HOST}:{PORT}/")
+        print(i18n.t("web.start_title"), base_url)
+        _open_local_url(base_url)
         return
+    try:
+        srv = _ThreadingServer((HOST, PORT), Handler)
+    except OSError as e:
+        # 端口被其他程序占用 / 无权限监听：明确报出原因和换端口办法，
+        # 不写令牌文件（避免覆盖同机正在运行实例的 web.token）。
+        print("Web 服务启动失败：%s:%d 已被其他程序占用或无法监听（%s）。"
+              "可改用 --port <端口> 或设置 WFOM_PORT=<端口> 后重试。" % (HOST, PORT, e),
+              file=sys.stderr)
+        raise SystemExit(2)
     save_access_token()
-    srv = _ThreadingServer((HOST, PORT), Handler)
-    url = f"http://{HOST}:{PORT}/?token={ACCESS_TOKEN}"
-    print(i18n.t("web.start_title"), f"http://{HOST}:{PORT}/")
+    url = base_url + f"?token={ACCESS_TOKEN}"
+    print(i18n.t("web.start_title"), base_url)
     print(i18n.t("web.start_dest"), dest_dir())
     print(i18n.t("web.start_hint"))
     threading.Timer(0.8, lambda: _open_local_url(url)).start()

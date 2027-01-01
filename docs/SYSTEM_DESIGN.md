@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.25.3** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（770 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.25.4** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（778 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -44,8 +44,8 @@ flowchart TB
 
 1. `main.py` 在**导入任何 Tkinter/GUI 依赖之前**判断 `--web-server`：命中则调用 `web_bridge.run_web_server()`，不加载 GUI。监听地址由 `web_bridge.parse_address()` 统一解析 `--host/--port`（及等价环境变量 `WFOM_HOST/WFOM_PORT`），仅允许回环地址与 1..65535 端口，默认 `127.0.0.1:8765`；解析结果写入环境变量透传给 `runpy` 加载的 `wechat_manager.py`，使监听、`/api/health` 探测、子进程参数与引导 URL 全部跟随自定义端口（修复 `--port` 失效）。
 2. `run_web_server()` 把 `web-manager/` 置顶 `sys.path`，从 `sys.modules` 清掉根目录与 `web-manager/` 同名的 `i18n`/`vault`/`invoice`/`share`/`alias`/`pathguard`/`web_style`/`web_app`/`web_app_v2`/`web_ui`/`wechat_manager`/`content_index`，再以 `runpy.run_path(..., run_name="__main__")` 启动服务。**必须独立子进程**，否则同名模块互相污染。
-3. 桌面按钮调用 `web_bridge.open_full_manager()`：先 `probe()` 探 `GET /api/health`（唯一免令牌端点）；未运行则起 `[sys.executable, "--web-server"]`（打包态 `sys.executable` 即 exe 自身）并轮询就绪；已运行则从 `web.token` 读取本次会话令牌拼 `?token=` 打开浏览器，避免重复进程与重复标签页。
-4. `wechat_manager.main()` 若 `_service_already_running()`（进程内 socket 探测，不用外部命令）为真则只开浏览器；否则 `save_access_token()`、构造 `_ThreadingServer(("127.0.0.1", 8765), Handler)`、延迟 0.8s 打开引导 URL、退出时 `clear_access_token()`。
+3. 桌面按钮调用 `web_bridge.open_full_manager()`：先 `probe()` 探 `GET /api/health`（唯一免令牌端点，校验 `ok: true` 与 `service` 指纹）；未运行则起带 `--host/--port` 的 `[sys.executable, "main.py", "--web-server"]`（打包态 `sys.executable` 即 exe 自身），`launch()` 以 `PIPE` 收集子进程 stdout/stderr、提前退出立即返回 `exited rc=…: <诊断>` 而非干等超时；已运行则从 `web.token` 读取本次会话令牌拼 `?token=` 打开浏览器，避免重复进程与重复标签页。
+4. `wechat_manager.main()` 若 `_service_already_running()` 探到 `/api/health` 的 `service == "wechat-file-organizer"` 指纹（不再用 `socket.connect_ex` 仅看端口能否连上）则只开浏览器；否则先构造 `_ThreadingServer((HOST, PORT), Handler)`，绑定失败（如端口被其他程序占用）时向 stderr 输出含地址、端口与 `--port` / `WFOM_PORT` 换端口办法的中文诊断并以 rc=2 退出、不写令牌文件；绑定成功后才 `save_access_token()`、延迟 0.8s 打开引导 URL、退出时 `clear_access_token()`。
 
 ---
 
@@ -53,11 +53,11 @@ flowchart TB
 
 | 文件 | 规模 | 职责 | 备注 |
 |---|---:|---|---|
-| `main.py` | 2,764 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.25.3` | 仅标准库 + 可选 Pillow |
+| `main.py` | 2,769 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.25.4` | 仅标准库 + 可选 Pillow |
 | `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
-| `web_bridge.py` | 243 行 | 双入口分流、`--host/--port` 解析与地址透传、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
-| `web-manager/wechat_manager.py` | 5,553 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束（实测 219,653；31 KB 基线词条已迁至 `v2strings.BASE_STRINGS`） |
+| `web_bridge.py` | 296 行 | 双入口分流、`--host/--port` 解析与地址透传、子进程拉起与 stdout/stderr 诊断捕获、健康指纹探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
+| `web-manager/wechat_manager.py` | 5,589 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束（实测 220,900；31 KB 基线词条已迁至 `v2strings.BASE_STRINGS`） |
 | `web-manager/reimburse_templates.py` | 876 行 | 事项模板口径定义、原子存取、命中计算、校验条、例外留痕、提交口径注入与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
 | `web-manager/monthly_close.py` | 646 行 | 月度封账：月度盘点、封账快照与指纹、解封留痕、封账守卫、A4 汇总 / CSV 与 `CLOSE_STRINGS` 词条 | 纯标准库、双端逐字节一致；只写精确状态文件，不触碰微信源目录与授权归档根 |
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
@@ -270,7 +270,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 51 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_51`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 52 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_52`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -291,9 +291,10 @@ flowchart TB
 | PDF 元数据与扫描件标记 | `test_48_pdfmeta.py` | `pdf_meta` 三路 Info 定位（trailer / XRef 流字典 / 键集启发式）、UTF-16BE 标题与日期变体归一、加密与垃圾输入降级、超限拒读、扫描件标记进 `extract_content` 与侧车链路、加密件区分提示、`scan_files` 扫描件进台账待核对、检索标题命中加权与标题独有命中、`/api/pdfmeta` 守卫端点、前端元数据行与词条外移断言 |
 | 检索命中页 / 图片附件 / 财务口径 | `test_50_pdfpack.py` | `amount_to_cn` 人民币大写（零/整/角分/亿分段/负数）、`page_texts` 逐页文本层（手写字面串多页件、垃圾件降级、自举 CID 件页数正确）、JPEG SOF 尺寸解析与 PNG 最小解码（RGB/BGRA/灰度/调色板往返、坏深色型拒绝）、图片页嵌入（JPEG DCTDecode 直通 / PNG FlateDecode、超限与页数上限降级、垃圾与不支持格式登记）、`build_reimburse_pdf` 集成（附件页码索引连续、附件清单页、raw 页页脚 `/WFO1` 修复回归、缺失/不支持件登记）、`extract_pdf_pages` 四分支（文本层逐页/OCR 逐页/加密 None/包装两元组）、检索 `hp` 命中页（有 pt/无 pt/无页命中）、打包集成含图片、前端 hp 角标与词条 |
 | P2 四件套（腾空间向导 / 别名 CSV / PDF 状态 / 到期提醒） | `test_51_p2_features.py` | `space_wizard.analyze` 六种原因分支、台账预览与一次性高危确认令牌（一次性消费/串用拒绝）、源文件回收守卫；`alias_import.parse_csv` UTF-8 BOM/GB18030/无表头/二进制与超限拒绝、别名组合并去重与原子保存；`pdf_status.status` 引擎状态与降级原因、`page_review` 授权守卫/文本层/加密件；`due_reminder` 字段与标题日期提取、过期/临近/近期分级、排除已撤销、视图原子存取与损坏回退、视图筛选；`/api/p2/*` HTTP 全链路与 CSRF 守卫、前端词条与绑定 |
+| 端口占用与启动诊断 | `test_52_port_diagnostics.py` | `/api/health` 服务指纹区分本服务与其他程序占用、占用时 rc=2 中文诊断且不写令牌、同实例只开浏览器；桥接 PIPE 捕获、子进程提前退出与超时诊断透传、`probe()` 指纹校验 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：通过 770 / 失败 0 / 错误 0 / 跳过 0（217.6s；已安装可选 PDF 渲染器 PyMuPDF 与可嵌入中文字体，进程内 OCR 就绪；未装渲染器时 `test_49_pdfocr` 按设计降级跳过）。命令：
+**当前基线（2027-01-01 实测）**：通过 778 / 失败 0 / 错误 0 / 跳过 0（195.2s；已安装可选 PDF 渲染器 PyMuPDF 与可嵌入中文字体，进程内 OCR 就绪；未装渲染器时 `test_49_pdfocr` 按设计降级跳过）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

@@ -69,6 +69,12 @@
 - v1.25.2：修复带 `?token=` 引导访问首页时前端整段 JS 语法错误（P0）——
            `__SESSIONJS__` 注入与 `var I18N` 声明解耦，模板与两种注入结果
            均通过 JS 语法校验；769 例全量测试。
+- v1.25.3：补齐 PDF 渲染器（PyMuPDF）并修正引擎状态 `no_ocr` 误报；
+           770 例全量测试（零跳过）。
+- v1.25.4：P0 收口——`_service_already_running()` 改以 `/api/health` 服务指纹
+           判定，区分端口被其他程序占用与本服务已运行；占用时给出换端口诊断且
+           不覆写会话令牌；`web_bridge.launch()` 捕获子进程输出并提前报失败；
+           778 例全量测试（零跳过）。
 """
 import os
 import re
@@ -97,7 +103,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.3"
+APP_VERSION = "1.25.4"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

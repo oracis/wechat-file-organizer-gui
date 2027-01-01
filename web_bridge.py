@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import time
+import threading
 import subprocess
 
 HOST = "127.0.0.1"
@@ -125,7 +126,11 @@ def probe(url=None, opener=None, timeout=0.8):
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "ignore")
         data = json.loads(raw)
-        return isinstance(data, dict) and data.get("ok") is True
+        if not (isinstance(data, dict) and data.get("ok") is True):
+            return False
+        # 若对端带服务指纹，必须是本应用，避免别的回环服务恰好返回 ok:true 被误认
+        svc = data.get("service")
+        return svc is None or svc == "wechat-file-organizer"
     except Exception:
         return False
     finally:
@@ -165,9 +170,10 @@ def build_launch_cmd(host=None, port=None):
 
 
 def _popen_kwargs():
+    # stdout/stderr 走 PIPE 供 launch() 收集启动诊断，不再 DEVNULL 静默丢弃
     kw = {"stdin": subprocess.DEVNULL,
-          "stdout": subprocess.DEVNULL,
-          "stderr": subprocess.DEVNULL}
+          "stdout": subprocess.PIPE,
+          "stderr": subprocess.STDOUT}
     if sys.platform == "win32":
         flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if flag:
@@ -177,10 +183,35 @@ def _popen_kwargs():
     return kw
 
 
+def _drain_stream(stream, chunks, cap=12000):
+    """后台读取子进程输出，只保留末尾 cap 字符，避免管道写满或内存膨胀。"""
+    try:
+        for line in iter(stream.readline, b""):
+            if isinstance(line, bytes):
+                line = line.decode("utf-8", "replace")
+            chunks.append(line)
+            if sum(len(x) for x in chunks) > cap:
+                chunks[:] = ["".join(chunks)[-cap:]]
+    except Exception:
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def _diag(chunks, limit=1200):
+    text = "".join(chunks).strip()
+    return text[-limit:] if text else ""
+
+
 def launch(opener=None, popen=None, wait=8.0, sleep=0.25, url=None):
     """确保 Web 服务在跑。返回 (ok, detail)。
 
-    detail ∈ {"already", "started", "timeout", <error>}。
+    detail ∈ {"already", "started", "timeout", "exited rc=…: <诊断>",
+              "timeout: <诊断>", <spawn error>}。子进程提前退出立即返回，
+    并把捕获到的 stdout/stderr 附在 detail 里，供 GUI 弹窗直接呈现。
     """
     if probe(opener=opener, url=url):
         return True, "already"
@@ -188,16 +219,38 @@ def launch(opener=None, popen=None, wait=8.0, sleep=0.25, url=None):
     cmd = build_launch_cmd()
     spawn = popen or subprocess.Popen
     try:
-        spawn(cmd, **_popen_kwargs())
+        proc = spawn(cmd, **_popen_kwargs())
     except Exception as e:
         return False, str(e)
 
+    chunks = []
+    stream = getattr(proc, "stdout", None)
+    reader = None
+    if stream is not None:
+        reader = threading.Thread(target=_drain_stream, args=(stream, chunks),
+                                  daemon=True)
+        reader.start()
+    poll = getattr(proc, "poll", None)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         time.sleep(sleep)
         if probe(opener=opener, url=url):
             return True, "started"
-    return False, "timeout"
+        if callable(poll):
+            try:
+                rc = poll()
+            except Exception:
+                rc = None
+            if rc is not None:
+                if reader is not None:
+                    reader.join(0.05)
+                diag = _diag(chunks)
+                return False, "exited rc=%s%s" % (
+                    rc, (": " + diag) if diag else "")
+    if reader is not None:
+        reader.join(0.05)
+    diag = _diag(chunks)
+    return False, "timeout%s" % (": " + diag if diag else "")
 
 
 def open_full_manager(opener=None, popen=None, browser=None, url=None,
