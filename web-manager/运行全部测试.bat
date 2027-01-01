@@ -1,19 +1,19 @@
 @echo off
-chcp 936 >nul 2>nul
-title н╒пенд╣╣╧эюМфВ - ткпп╡Бйт
+chcp 65001 >nul 2>nul
+title Е╬╝Д©║Ф√┤Ф║ёГ╝║Г░├Е≥╗ - Х©░Х║▄Ф╣▀Х╞∙
 cd /d "%~dp0"
 echo ====================================
-echo    н╒пенд╣╣╧эюМфВ ╡Бйтлв╪Ч
+echo    Е╬╝Д©║Ф√┤Ф║ёГ╝║Г░├Е≥╗ Ф╣▀Х╞∙Е╔≈Д╩╤
 echo ====================================
 echo.
 py -3 tests\run_all.py
 if errorlevel 1 goto fail
 echo.
-echo х╚╡©╡Бйтм╗╧Щ
+echo Е┘╗И┐╗Ф╣▀Х╞∙И─ Х©┤
 pause
 exit /b 0
 :fail
 echo.
-echo ╡Бйтн╢м╗╧Щё╛гК╡И©╢ио╥╫йДЁЖ
+echo Ф╣▀Х╞∙Ф°╙И─ Х©┤О╪▄Х╞╥Ф÷╔Г°▀Д╦┼Ф√╧Х╬⌠Е┤╨
 pause
 exit /b 1

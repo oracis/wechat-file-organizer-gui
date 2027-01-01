@@ -1,20 +1,20 @@
 @echo off
-rem ÓÉ make_launcher.py Éú³É£¬¿ÉËæÊ±ÖØÐÂÉú³É£»ÇëÎðÊÖ¹¤±à¼­
-chcp 936 >nul 2>nul
-title Î¢ÐÅÎÄµµ¹ÜÀíÆ÷
+rem ç”± make_launcher.py ç”Ÿæˆï¼Œå¯éšæ—¶é‡æ–°ç”Ÿæˆï¼›è¯·å‹¿æ‰‹å·¥ç¼–è¾‘
+chcp 65001 >nul 2>nul
+title å¾®ä¿¡æ–‡æ¡£ç®¡ç†å™¨
 color 0A
 echo ====================================
-echo    Î¢ÐÅÎÄµµ¹ÜÀíÆ÷
+echo    å¾®ä¿¡æ–‡æ¡£ç®¡ç†å™¨
 echo ====================================
 echo.
 
-echo ÕýÔÚÆô¶¯±¾µØ·þÎñ£¬ä¯ÀÀÆ÷»á×Ô¶¯´ò¿ª...
-echo ·þÎñÒÑÔËÐÐÊ±ÓÉ Python Ö±½Ó´ò¿ªä¯ÀÀÆ÷£¬²»µ÷ÓÃÏµÍ³Õï¶ÏÃüÁî
-echo ÈôÎ´×Ô¶¯´ò¿ª£¬Çë·ÃÎÊ http://127.0.0.1:8765/
-echo ¹Ø±Õ´Ë´°¿Ú¼´Í£Ö¹·þÎñ
+echo æ­£åœ¨å¯åŠ¨æœ¬åœ°æœåŠ¡ï¼Œæµè§ˆå™¨ä¼šè‡ªåŠ¨æ‰“å¼€...
+echo æœåŠ¡å·²è¿è¡Œæ—¶ç”± Python ç›´æŽ¥æ‰“å¼€æµè§ˆå™¨ï¼Œä¸è°ƒç”¨ç³»ç»Ÿè¯Šæ–­å‘½ä»¤
+echo è‹¥æœªè‡ªåŠ¨æ‰“å¼€ï¼Œè¯·è®¿é—® http://127.0.0.1:8765/
+echo å…³é—­æ­¤çª—å£å³åœæ­¢æœåŠ¡
 echo.
 
-rem ÓÅÏÈÓÃ py Æô¶¯Æ÷£¬ÈÆ¹ý Microsoft Store µÄ python ±ðÃûÕ¼Î»·û
+rem ä¼˜å…ˆç”¨ py å¯åŠ¨å™¨ï¼Œç»•è¿‡ Microsoft Store çš„ python åˆ«åå ä½ç¬¦
 py -3 -c "import sys" >nul 2>nul
 if not errorlevel 1 goto :run_py
 
@@ -22,8 +22,8 @@ python -c "import sys" >nul 2>nul
 if not errorlevel 1 goto :run_python
 
 echo.
-echo Æô¶¯Ê§°Ü£ºÎ´ÕÒµ½¿ÉÓÃµÄ Python 3.x
-echo Çë°²×° Python 3 ²¢¹´Ñ¡ Add Python to PATH£¬»òÐÞ¸´ py Æô¶¯Æ÷
+echo å¯åŠ¨å¤±è´¥ï¼šæœªæ‰¾åˆ°å¯ç”¨çš„ Python 3.x
+echo è¯·å®‰è£… Python 3 å¹¶å‹¾é€‰ Add Python to PATHï¼Œæˆ–ä¿®å¤ py å¯åŠ¨å™¨
 pause
 exit /b 1
 
@@ -38,6 +38,6 @@ goto :check
 :check
 if errorlevel 1 (
     echo.
-    echo ·þÎñÆô¶¯Ê§°Ü£¬Çë²é¿´ÉÏ·½´íÎóÐÅÏ¢
+    echo æœåŠ¡å¯åŠ¨å¤±è´¥ï¼Œè¯·æŸ¥çœ‹ä¸Šæ–¹é”™è¯¯ä¿¡æ¯
     pause
 )

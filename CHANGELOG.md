@@ -17,6 +17,11 @@
 - 技能包：`scripts/` 同步 `pdfout.py`、`pdfocr.py`、`wechat_manager.py`、`v2strings.py`、`web_app_v2.py`，双端 14 模块逐字节一致（复核通过）；`SKILL.md` 与 `manifest.yaml` 双端口径同步（713 → 740，补本轮能力）。
 - 留下批不在本次：无。端到端实测：400×300 PNG 渐变图与 2 页手写 PDF 原件并入同一报销汇总（5 页，图片页 pdfium 渲染目检色彩/居中正确、清单页码 第 2 页/第 3–4 页准确、金额大写「人民币贰佰元整」上版式）。
 
+### 中文 .bat 编码统一 UTF-8（行尾仍 CRLF，2027-01-01）
+
+- 按中文文件 UTF-8 约定：`web-manager/启动微信文档管理器.bat`、`web-manager/运行全部测试.bat` 由 GBK + `chcp 936` 转为 UTF-8（无 BOM）+ `chcp 65001`，保持纯 CRLF（cmd.exe 对 LF + 多字节中文会截断崩坏）；`build.bat` 原本即 UTF-8 + CRLF + `chcp 65001`。
+- `make_launcher.py`（仓库与已安装技能包两处）改为生成 UTF-8/CRLF；`test_08_frontend.py` 规范断言改为 UTF-8 + 纯 CRLF + `chcp 65001`；`docs/SYSTEM_DESIGN.md`、`skill/SKILL.md` 口径同步。
+
 ### GUI 无 Tkinter 环境启动修复（2027-01-01）
 
 - `main.py`：`import manager_ui` 与 `from i18n import t` 移到 tkinter `try/except` 守卫之后。此前无 Tk 解释器（精简 Python / 无 tkinter 的系统 Python / wheel 源码运行）会先在 `manager_ui.py` 顶层 `class ManagerFrame(tk.Frame)` 抛 `AttributeError: 'NoneType' object has no attribute 'Frame'`，到不了既有的 `sys.exit(i18n.t("tk_missing"))` 友好提示；现改为打印提示并退出（rc=1），有 Tk 时行为不变（2,751 → 2,753 行）。

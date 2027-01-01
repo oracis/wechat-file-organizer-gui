@@ -117,3 +117,8 @@ $ python scripts/check_eol.py
 - 提交被拦时：`python scripts/check_eol.py --fix` → 重新 `git add` → 再提交；
 - 写文件约定：Python 写文本/钩子/清单必须 `newline="\n"`；复制文件用 `shutil.copyfile` / `copy2`（二进制不转换）；
 - 临时绕过闸门：`git commit --no-verify`（不建议；仅用于明确知情的紧急场景）。
+
+## 附：2027-01-01 `.bat` 编码统一 UTF-8（行尾仍 CRLF）
+
+- 按「中文文件按 UTF-8 写」约定，3 个 `.bat` 现全部 UTF-8（无 BOM）+ CRLF + `chcp 65001`；`build.bat` 原本即 UTF-8 + CRLF，另两个由 GBK + `chcp 936` 转换；`make_launcher.py`（仓库与已安装技能包两处）生成 UTF-8/CRLF；`test_08_frontend.py` 规范断言同步为 UTF-8 + 纯 CRLF + `chcp 65001`。
+- 行尾不变：cmd.exe 解析「LF + 多字节中文」会截断崩坏，故含中文 `.bat` 必须保留 CRLF；所有非 `.bat` 文本文件仍为 UTF-8 + LF。

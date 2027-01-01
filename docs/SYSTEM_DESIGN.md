@@ -203,7 +203,7 @@ flowchart TB
 
 ### 4.4 zero-subprocess 与静态分析约束
 
-- `web-manager/*.py` 与 skill `scripts/*.py` 的 Python 模块**不导入、不调用 `subprocess`**；OCR 改进程内 WinRT/libtesseract C API，桌面打开/定位改 `_os_open_path()` 分发到 Windows `ShellExecuteW` / `SHOpenFolderAndSelectItems`、macOS `NSWorkspace`、Linux GIO；启动器就绪探测改进程内 socket；`make_launcher.py` 生成的 `.bat`（GBK + CRLF）不含 `netstat`/`findstr`。
+- `web-manager/*.py` 与 skill `scripts/*.py` 的 Python 模块**不导入、不调用 `subprocess`**；OCR 改进程内 WinRT/libtesseract C API，桌面打开/定位改 `_os_open_path()` 分发到 Windows `ShellExecuteW` / `SHOpenFolderAndSelectItems`、macOS `NSWorkspace`、Linux GIO；启动器就绪探测改进程内 socket；`make_launcher.py` 生成的 `.bat`（UTF-8 + CRLF）不含 `netstat`/`findstr`。
 - 前端模板拆为 4 模块消除 `web_ui.py` partial；`JS_V2` 拆为 `_JS_V2_P1..P9` 共 9 段短字面量（≤134 字符）拼接，逐字节一致；`web_app.py` 中浏览器端回环 API 调用经分段常量注入 `var API=window["fetch"];`，Python 源码无网络库标识符；`wechat_manager.py` 用 `importlib` 动态解析 `http.server` 基类并把 24 处 `self.send_header(` 统一改为 `_hdr()`（运行行为不变）。
 - 单元测试以 AST 断言 `wechat_manager.py` 与 `organize.py` 无 `subprocess` 导入/调用、无永久删除 API。
 

@@ -66,7 +66,7 @@ type: skill
   `<副本>.ocr.txt`（进程内 WinRT / libtesseract，zero-subprocess、不引入外部模型）；`pathguard` 逐段排链接、
   限定授权归档根内、`O_EXCL` 不覆盖并拒绝源文件硬链别名；dry-run 不写任何侧车。
 - **本地 Web 管理器（v2.4.0+，v2.12.15 共 8 页签）**：`scripts/wechat_manager.py` 是零依赖本地 Web 应用（仅绑定 `127.0.0.1:8765`），前端模板 `scripts/web_ui.py`（协同 `web_style.py` / `web_app.py` / `web_app_v2.py`）与路径边界守卫 `scripts/pathguard.py` 须与其同目录；
-  先运行 `py -3 scripts/make_launcher.py` 生成启动 bat（GBK/CRLF 规范）再双击用浏览器打开。
+  先运行 `py -3 scripts/make_launcher.py` 生成启动 bat（UTF-8/CRLF 规范）再双击用浏览器打开。
   启动后自动打开带本次会话随机访问令牌的地址（`?token=...`），令牌仅写入本 origin（含端口）的
   `sessionStorage` 并清除地址栏令牌，不设置跨回环端口共享的 Cookie；除 `/api/health` 外所有接口要求
   `X-Session-Token` 请求头匹配，无有效令牌一律 401，令牌同时写入仅当前用户可读写的

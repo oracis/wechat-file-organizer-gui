@@ -206,7 +206,7 @@ class TestFrontendRegression(unittest.TestCase):
 
 
 class TestStartupBat(unittest.TestCase):
-    """项目规范：所有 .bat 必须 GBK 编码 + 纯 CRLF + chcp 936 + py -3 + %~dp0。"""
+    """项目规范：所有 .bat 必须 UTF-8 编码 + 纯 CRLF + chcp 65001 + py -3 + %~dp0。"""
 
     def bats(self):
         import glob
@@ -220,9 +220,9 @@ class TestStartupBat(unittest.TestCase):
                 with open(path, "rb") as f:
                     raw = f.read()
                 self.assertGreater(len(raw), 100)
-                text = raw.decode("gbk")          # 解不开即编码不合规
+                text = raw.decode("utf-8")        # 解不开即编码不合规
                 self.assertIn("@echo off", text)
-                self.assertIn("chcp 936", text)
+                self.assertIn("chcp 65001", text)
                 self.assertIn("py -3", text)
                 self.assertIn("%~dp0", text)
                 self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"),
@@ -234,7 +234,7 @@ class TestStartupBat(unittest.TestCase):
         path = os.path.join(BASE, "启动微信文档管理器.bat")
         self.assertTrue(os.path.isfile(path))
         with open(path, "rb") as f:
-            text = f.read().decode("gbk")
+            text = f.read().decode("utf-8")
         self.assertIn("wechat_manager.py", text.replace("/", os.sep).replace("\\", "\\"))
 
 
