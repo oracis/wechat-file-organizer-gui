@@ -7,6 +7,10 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.25.5] - 2027-01-01
+
+消除 PyMuPDF 2.x 的 `import fitz` 弃用警告：`web-manager/pdfocr.py` 新增 `_pymupdf()` 优先 `import pymupdf`、老版本 PyMuPDF 回退 `import fitz`，`available()` 与 `_fitz_pngs()` 统一改走该函数，渲染器口径与行为不变；`test_49_pdfocr.py` 增 2 例（导入顺序静态断言 + `_pymupdf()` 无 FutureWarning）。`python -W error::FutureWarning` 实测 `available()` 返回 `pymupdf`、警告列表为空。全量测试 778 → 780 例（780 通过 / 0 失败 / 0 错误 / 0 跳过，194.2s）。明细见本轮提交。
+
 ## [1.25.4] - 2027-01-01
 
 P0 两项全部收口（`--port` 失效已于 1.25.1 修复，本轮补齐「端口占用误判 + 启动失败无诊断」）：

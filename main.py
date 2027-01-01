@@ -75,6 +75,8 @@
            判定，区分端口被其他程序占用与本服务已运行；占用时给出换端口诊断且
            不覆写会话令牌；`web_bridge.launch()` 捕获子进程输出并提前报失败；
            778 例全量测试（零跳过）。
+- v1.25.5：`pdfocr.py` 优先导入 `pymupdf`、老版本回退 `fitz`，消除 PyMuPDF 2.x
+           的 `import fitz` 弃用警告；780 例全量测试（零跳过）。
 """
 import os
 import re
@@ -103,7 +105,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.4"
+APP_VERSION = "1.25.5"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）

@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import warnings
 import zlib
 from unittest import mock
 
@@ -130,6 +131,26 @@ class TestRendererProbe(unittest.TestCase):
     def test_available_idempotent(self):
         self.assertIn(pdfocr.available(), ("", "pymupdf", "pypdfium2"))
         self.assertEqual(pdfocr.available(), pdfocr.available())
+
+    def test_pymupdf_import_prefers_new_module(self):
+        # PyMuPDF 2.x 对 import fitz 发 FutureWarning；主路径必须先试 import pymupdf
+        with open(pdfocr.__file__, "r", encoding="utf-8") as f:
+            import_lines = [(i, ln.strip()) for i, ln in enumerate(f)
+                            if ln.strip().startswith("import ")]
+        new_at = next(i for i, ln in import_lines
+                      if ln.startswith("import pymupdf"))
+        old_at = next(i for i, ln in import_lines
+                      if ln.startswith("import fitz"))
+        self.assertLess(new_at, old_at)
+
+    @unittest.skipUnless(RENDERER == "pymupdf", "本机未装 pymupdf")
+    def test_pymupdf_loader_has_no_future_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", FutureWarning)
+            mod = pdfocr._pymupdf()
+        self.assertTrue(hasattr(mod, "open"))
+        self.assertEqual([str(w.message) for w in caught
+                          if issubclass(w.category, FutureWarning)], [])
 
 
 @unittest.skipUnless(RENDERER and HAVE_FONT, "本机无渲染器或无可嵌入中文字体")

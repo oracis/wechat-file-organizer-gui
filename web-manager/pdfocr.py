@@ -28,6 +28,20 @@ _RENDERER = None
 _RENDERER_LOCK = threading.Lock()
 
 
+def _pymupdf():
+    """加载 PyMuPDF：优先新顶级模块 pymupdf，老版本回退 fitz。
+
+    PyMuPDF 2.x 对 ``import fitz`` 发 FutureWarning（建议优先 ``import pymupdf``）；
+    先试新名即可消除警告，同时保留对旧版 PyMuPDF 的兼容。
+    """
+    try:
+        import pymupdf
+        return pymupdf
+    except ImportError:
+        import fitz
+        return fitz
+
+
 def available():
     """探测可选 PDF 渲染器：优先 pymupdf(fitz)，其次 pypdfium2。
 
@@ -39,8 +53,8 @@ def available():
         if _RENDERER is None:
             name = ""
             try:
-                import fitz  # PyMuPDF
-                if hasattr(fitz, "open"):
+                mod = _pymupdf()
+                if hasattr(mod, "open"):
                     name = "pymupdf"
             except Exception:
                 pass
@@ -92,16 +106,16 @@ def _png_from_raw(buf, w, h, stride, n, bgr):
 
 
 def _fitz_pngs(path, max_pages, max_dim):
-    import fitz
+    mod = _pymupdf()
     out = []
-    doc = fitz.open(path)
+    doc = mod.open(path)
     try:
         for page in doc:
             if len(out) >= max_pages:
                 break
             rect = page.rect
             z = min(2.0, max_dim / max(rect.width, rect.height, 1.0))
-            pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
+            pix = page.get_pixmap(matrix=mod.Matrix(z, z), alpha=False)
             out.append(_png_from_raw(pix.samples, pix.width, pix.height,
                                      pix.stride, 3, bgr=False))
     finally:
