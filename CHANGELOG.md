@@ -11,6 +11,11 @@
 
 消除 PyMuPDF 2.x 的 `import fitz` 弃用警告：`web-manager/pdfocr.py` 新增 `_pymupdf()` 优先 `import pymupdf`、老版本 PyMuPDF 回退 `import fitz`，`available()` 与 `_fitz_pngs()` 统一改走该函数，渲染器口径与行为不变；`test_49_pdfocr.py` 增 2 例（导入顺序静态断言 + `_pymupdf()` 无 FutureWarning）。`python -W error::FutureWarning` 实测 `available()` 返回 `pymupdf`、警告列表为空。全量测试 778 → 780 例（780 通过 / 0 失败 / 0 错误 / 0 跳过，194.2s）。明细见本轮提交。
 
+### 补打 1.25.5 wheel（2027-01-01）
+
+- `scripts/build_wheel.py` 构建 `dist/wechat_file_organizer-1.25.5-py3-none-any.whl`：33 个条目 / 336,785 字节 / sha256 `26c0bbb485856a1acd54a34eb7f7b33e47a94f48ed486c0733fcc8ae333468c7`；内置核验通过（RECORD 哈希 / 版本 1.25.5 / 随包源与仓库逐字节一致 / 全 LF）。
+- 解压冒烟：独立临时目录中 `python -W error::FutureWarning -m wechat_file_organizer --web-server --port <随机>` 的 `/api/health` 返回 `{"ok": true, "service": "wechat-file-organizer"}`、无警告输出；退出无残留进程。自动打包仍只产 exe，wheel 需显式执行 `python scripts/build_wheel.py`。
+
 ## [1.25.4] - 2027-01-01
 
 P0 两项全部收口（`--port` 失效已于 1.25.1 修复，本轮补齐「端口占用误判 + 启动失败无诊断」）：
