@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import os
+import re
 import sys
 import unittest
 
@@ -105,8 +106,15 @@ class TestDocsAndSync(unittest.TestCase):
             meta = f.read()
         for doc in (text, meta):
             self.assertNotIn("HttpOnly", doc)
-        self.assertIn("version: 2.12.15", text)
-        self.assertIn("version: 2.12.15", meta)
+        # SKILL.md 与 manifest.yaml 版本须一致且不低于 2.12.15（不硬编码补丁号，
+        # 避免技能包例行升版造成 exe 内嵌测试源码与仓库漂移）
+        ver_pat = r"^version: (\d+\.\d+\.\d+)\s*$"
+        m_skill = re.search(ver_pat, text, re.M)
+        m_meta = re.search(ver_pat, meta, re.M)
+        self.assertIsNotNone(m_skill)
+        self.assertIsNotNone(m_meta)
+        self.assertEqual(m_skill.group(1), m_meta.group(1))
+        self.assertGreaterEqual(tuple(map(int, m_skill.group(1).split("."))), (2, 12, 15))
         self.assertIn("X-Session-Token", text)
         self.assertIn("sessionStorage", text)
 

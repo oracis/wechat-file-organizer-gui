@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.25.6** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（783 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.25.6** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（783 例全量测试）** / skill 包 **2.12.16**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -263,7 +263,7 @@ flowchart TB
 
 ## 8. 打包与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,824,178 B，SHA-256 `d166014cd70114d529c19d6ce8acce1e9f540fc8b3e3a003b0e307ca751bcc95`，UTF-8 `build.bat` 重建于 2027-01-01，重建会因内嵌时间戳变化，以 `scripts/package_tool.py verify` 实测为准）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 78 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 含 `source_dir` 与动态导入 / 共享必需模块（7/7）；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,825,233 B，SHA-256 `a4f5f4e789da0911f2c9d4a02688f77640b9128847be67aaa83915512a2b53ab`，UTF-8 `build.bat` 重建于 2027-01-01，重建会因内嵌时间戳变化，以 `scripts/package_tool.py verify` 实测为准）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 78 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 含 `source_dir` 与动态导入 / 共享必需模块（7/7）；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
 - **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 14 个 Python 共享模块 + 图标 / 配置示例；由 `scripts/sync_skill.py` 一键同步 16 件）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
 ---
