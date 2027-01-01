@@ -93,6 +93,7 @@ flowchart TB
 | `README.md` | 测试例数行、macOS pkg 示例命令 | 例数、`--version` 示例 |
 | `docs/PRD.md` | :8 代码基线行、:59 章节标题、:113 GUI 条目与 exe 证据块、:124/:143/:165 测试口径 | 基线版本、测试例数与实测秒数、`45/46 个 test_*.py` 计数、exe 体积与 SHA |
 | `docs/SYSTEM_DESIGN.md` | :8 基线行、:56 main.py 行数与版本、:260 测试文件计数、:277 实测基线、测试表 | 同上；新测试文件补一行 |
+| 已安装 skill 包 | `~/.workbuddy/skills/wechat-file-organizer/` | `skill/SKILL.md`、`skill/manifest.yaml` 与 `web-manager/` 14 个共享模块：`python scripts/sync_skill.py` 一键同步（`--check` 只核验、`--dry-run` 预览；技能包独有文件不触碰） |
 
 注意：
 
@@ -115,6 +116,10 @@ build/venv/Scripts/python.exe scripts/package_tool.py verify dist/WeChatFileOrga
 # 全量回归
 python web-manager/tests/run_all.py
 
+# 同步本机已安装 skill 包（14 共享模块 + SKILL.md/manifest.yaml；幂等）
+python scripts/sync_skill.py
+python scripts/sync_skill.py --check    # 只核验，有漂移退出码 1
+
 # --web-server 冒烟（回环 8765，未授权应 401）
 ./dist/WeChatFileOrganizer.exe --web-server
 # 另开终端: curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8765/   # 预期 401
@@ -123,7 +128,7 @@ python web-manager/tests/run_all.py
 
 核验口径（package_tool.py verify，三项全过输出 `[OK]`）：
 
-1. CArchive 内嵌 `web-manager/*.py` 与仓库逐字节一致（当前 62 个）；
+1. CArchive 内嵌 `web-manager/*.py` 与仓库逐字节一致（当前 69 个）；
 2. 主脚本字节码含当前版本号；
 3. `PYZ-00.toc` 含 7 项必需模块（`http.server` / `webbrowser` / `wechat_manager` / `pyzipper` / `source_dir` / `monthly_close` / `reimburse_templates`）。
 
