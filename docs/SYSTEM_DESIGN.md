@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.24.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强（740 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.25.0** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（760 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -53,26 +53,31 @@ flowchart TB
 
 | 文件 | 规模 | 职责 | 备注 |
 |---|---:|---|---|
-| `main.py` | 2,753 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.24.0` | 仅标准库 + 可选 Pillow |
+| `main.py` | 2,753 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.25.0` | 仅标准库 + 可选 Pillow |
 | `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 180 行 | 双入口分流、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
-| `web-manager/wechat_manager.py` | 5,968 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束（实测 249,617） |
-| `web-manager/reimburse_templates.py` | 847 行 | 事项模板口径定义、原子存取、命中计算、校验条、例外留痕、提交口径注入与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
+| `web-manager/wechat_manager.py` | 5,546 行 | 本地 HTTP 服务、`/api/*` 端点、扫描/索引/发票/规则/备份/回收站/保险箱协同 | 动态授权根集合、后台任务与所有守卫入口；源码长度受 `test_19` 250000 字符上限约束（实测 219,312；31 KB 基线词条已迁至 `v2strings.BASE_STRINGS`） |
+| `web-manager/reimburse_templates.py` | 876 行 | 事项模板口径定义、原子存取、命中计算、校验条、例外留痕、提交口径注入与 `TPL_STRINGS` 词条 | 纯标准库、双端逐字节一致；不触碰微信源目录与授权归档根 |
 | `web-manager/monthly_close.py` | 646 行 | 月度封账：月度盘点、封账快照与指纹、解封留痕、封账守卫、A4 汇总 / CSV 与 `CLOSE_STRINGS` 词条 | 纯标准库、双端逐字节一致；只写精确状态文件，不触碰微信源目录与授权归档根 |
 | `web-manager/pathguard.py` | 593 行 | 纯计算路径与卷守卫原语（无业务副作用） | 安全底座，GUI 与 CLI 共用 |
 | `web-manager/alias.py` | 235 行 | 别名组规范化与多线索归属推断（置信度 0–100 + 逐条依据） | 无文件 I/O、不导入 `wechat_manager` |
 | `web-manager/invoice.py` | 1,210 行 | 发票与财务单据识别、业务键查重、台账汇总、CSV 导出 | 公式注入转义、前 14 列兼容；扫描件 PDF 经 `SCANNED_PDF_MARK` 识别进台账待核对 |
 | `web-manager/pdfout.py` | 1,899 行 | 报销汇总 PDF 纯标准库原生生成：TrueType/TTC 解析与子集化嵌入（Identity-H）、A4 流式排版与网格表、原件 PDF 页级解析与合并（含 ObjStm）、加密/坏件降级登记、PDF 元数据提取（`pdf_meta`：页数 + Info 字典，trailer/XRef 流/键集启发式三路定位） | 零第三方依赖、零子进程；不联网、不落临时文件；双端逐字节一致 |
-| `web-manager/v2strings.py` | 32 行 | V2 词条外移仓（`INV_STRINGS` 检索即报销 + `MISC_STRINGS` PDF 元数据与第二批长文案） | 经 `V2_STRINGS.update()` 合并，延续 `TPL_STRINGS`/`CLOSE_STRINGS` 先例；双端逐字节一致 |
+| `web-manager/v2strings.py` | 464 行 | V2 词条外移仓（`BASE_STRINGS` 基线词条 + `INV_STRINGS` 检索即报销 + `MISC_STRINGS` PDF 元数据与第二批长文案） | 经 `V2_STRINGS.update()` 合并，延续 `TPL_STRINGS`/`CLOSE_STRINGS` 先例；双端逐字节一致 |
+| `web-manager/space_wizard.py` | 198 行 | P2 源-副本腾空间向导：归档台账 sha256 对照、一次性高危确认（`space_recycle`）、系统回收站清理（FOF_ALLOWUNDO） | 纯标准库、零子进程；只处理「副本完整且源文件未改动」的微信接收文件，不永久删除 |
+| `web-manager/alias_import.py` | 161 行 | P2 官方导出发送人映射 CSV 解析（UTF-8/GB18030）与别名组合并 | 仅用户自行上传的 CSV 文本；不读聊天数据库，产出可解释线索 |
+| `web-manager/pdf_status.py` | 120 行 | P2 PDF 引擎状态/降级原因（`no_renderer`/`no_font`/`no_ocr`/`encrypted`/`scanned`/`limit`）与逐页只读复核 | 路径过 `pathguard` 授权守卫；不落随机路径文件 |
+| `web-manager/due_reminder.py` | 253 行 | P2 账单/合同到期提醒（字段与标题保守提取）与项目自定义视图原子存取 | 纯本地按需计算、无后台常驻、不改写单据业务归属 |
+| `web-manager/p2_api.py` | 77 行 | P2 四件套统一 `/api/p2/*` 路由与词条合并（`P2_STRINGS`） | 复用 `Handler.guard()` 的 Host/Origin/令牌/CSRF 门，不绕过安全门 |
 | `web-manager/pdfocr.py` | 222 行 | 扫描版 PDF OCR 兜底：`available()` 双探测（pymupdf→pypdfium2，进程内缓存）、`render_pngs()` 页渲染（内置 stdlib PNG 编码器支持 BGR/BGRA/RGB，限 3 页与最长边 1700px）、`ocr_pdf()` 逐页渲染→复用 `ocr_image` 进程内 OCR→临时 PNG 即用即删→CJK 空格归一、`extract_pdf()` 承接 `extract_content` 整个 PDF 分支（文本层→加密→OCR→扫描件标记四分支） | 选装增强：未装渲染器行为与现状一致；第三方渲染库不进核心依赖；双端逐字节一致 |
 | `web-manager/share.py` | 233 行 | ZIP / AES-256 打包、内存条目 `extras`、原子写入、zip-slip 清洗 | 缺 `pyzipper` 时拒绝加密打包 |
 | `web-manager/vault.py` | 677 行 | 加密保险箱：PBKDF2-HMAC-SHA256（20 万次）+ 纯 Python ChaCha20 + HMAC-SHA256 | Encrypt-then-MAC、幂等临时明文清理 |
 | `web-manager/i18n.py` | 1,254 行 | zh/en 双语词条与 UI 字体/分类/方案语义接口 | skill 侧含 CLI 独有尾部词条，故不逐字节相同 |
-| `web-manager/web_style.py` / `web_app.py` / `web_app_v2.py` / `web_ui.py` | 14 / 888 / 1,267 / 8 行（HTML 骨架单行 38 KB） | CSS + 前端 JS 前半 + JS 后半（10 段字面量拼接）+ HTML 骨架 | 拼接结果逐字节一致，消除静态分析 partial；32 处响应头写出走 `_hdr()` |
+| `web-manager/web_style.py` / `web_app.py` / `web_app_v2.py` / `web_app_v3.py` / `web_ui.py` | 4 / 888 / 1,267 / 158 / 9 行（HTML 骨架单行 41 KB） | CSS + 前端 JS 前半 + JS 后半（10 段拼接）+ P2 交互脚本 + HTML 骨架 | 单一 `<script>` 拼接，消除静态分析 partial；32 处响应头写出走 `_hdr()` |
 | `scripts/organize.py`（skill） | 86 KB | 无头扫描/归类/去重/HTML 报告/JSON 规则/回收站清理 | 独立可信根 + 源身份与内容复核，zero-subprocess |
 
-**共享一致性**：GUI `web-manager/` 与 skill `scripts/` 的 `alias`、`invoice`、`pathguard`、`pdfocr`、`pdfout`、`share`、`vault`、`v2strings`、`web_app`、`web_app_v2`、`web_style`、`web_ui`、`wechat_manager`、`reimburse_templates` 共 **14 个模块逐字节一致**；`i18n.py` 各自扩展端侧独有词条。
+**共享一致性**：GUI `web-manager/` 与 skill `scripts/` 的 `alias`、`invoice`、`pathguard`、`pdfocr`、`pdfout`、`share`、`vault`、`v2strings`、`web_app`、`web_app_v2`、`web_app_v3`、`web_style`、`web_ui`、`wechat_manager`、`reimburse_templates`、`monthly_close`、`space_wizard`、`alias_import`、`pdf_status`、`due_reminder`、`p2_api` 共 **20 个模块逐字节一致**（另同步 `SKILL.md`/`manifest.yaml` 共 22 件，`scripts/sync_skill.py` 一键完成）；`i18n.py` 各自扩展端侧独有词条。
 
 ---
 
@@ -265,7 +270,7 @@ flowchart TB
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 50 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_50`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 51 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_51`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -285,9 +290,10 @@ flowchart TB
 | 报销汇总 PDF（pdfout） | `test_47_pdfout.py` | TrueType 子集化往返（gid/cmap 保持）、PDF 对象结构与 xref 精确性、原件页级合并与资源闭包、加密与坏件跳过登记、无字体降级原因、wrap 行首禁排、打包集成（含 `include_print_pdf` 开关与词条）、解析器鲁棒性（二进制伪对象不卡死、`_Ref` 对象号）、前端勾选框与模板偏好联动 |
 | PDF 元数据与扫描件标记 | `test_48_pdfmeta.py` | `pdf_meta` 三路 Info 定位（trailer / XRef 流字典 / 键集启发式）、UTF-16BE 标题与日期变体归一、加密与垃圾输入降级、超限拒读、扫描件标记进 `extract_content` 与侧车链路、加密件区分提示、`scan_files` 扫描件进台账待核对、检索标题命中加权与标题独有命中、`/api/pdfmeta` 守卫端点、前端元数据行与词条外移断言 |
 | 检索命中页 / 图片附件 / 财务口径 | `test_50_pdfpack.py` | `amount_to_cn` 人民币大写（零/整/角分/亿分段/负数）、`page_texts` 逐页文本层（手写字面串多页件、垃圾件降级、自举 CID 件页数正确）、JPEG SOF 尺寸解析与 PNG 最小解码（RGB/BGRA/灰度/调色板往返、坏深色型拒绝）、图片页嵌入（JPEG DCTDecode 直通 / PNG FlateDecode、超限与页数上限降级、垃圾与不支持格式登记）、`build_reimburse_pdf` 集成（附件页码索引连续、附件清单页、raw 页页脚 `/WFO1` 修复回归、缺失/不支持件登记）、`extract_pdf_pages` 四分支（文本层逐页/OCR 逐页/加密 None/包装两元组）、检索 `hp` 命中页（有 pt/无 pt/无页命中）、打包集成含图片、前端 hp 角标与词条 |
+| P2 四件套（腾空间向导 / 别名 CSV / PDF 状态 / 到期提醒） | `test_51_p2_features.py` | `space_wizard.analyze` 六种原因分支、台账预览与一次性高危确认令牌（一次性消费/串用拒绝）、源文件回收守卫；`alias_import.parse_csv` UTF-8 BOM/GB18030/无表头/二进制与超限拒绝、别名组合并去重与原子保存；`pdf_status.status` 引擎状态与降级原因、`page_review` 授权守卫/文本层/加密件；`due_reminder` 字段与标题日期提取、过期/临近/近期分级、排除已撤销、视图原子存取与损坏回退、视图筛选；`/api/p2/*` HTTP 全链路与 CSRF 守卫、前端词条与绑定 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：套件 740 例；本机通过 735 / 失败 0 / 错误 0 / 跳过 5（188.5s；5 例均为 `test_49_pdfocr`，需 PDF 渲染器 `fitz`/`pypdfium2` 与可嵌入中文字体，未装齐时按设计降级跳过，装齐后为 740 / 0 / 0 / 0）。命令：
+**当前基线（2027-01-01 实测）**：套件 760 例；本机通过 755 / 失败 0 / 错误 0 / 跳过 5（173.5s；5 例均为 `test_49_pdfocr`，需 PDF 渲染器 `fitz`/`pypdfium2` 与可嵌入中文字体，未装齐时按设计降级跳过，装齐后为 760 / 0 / 0 / 0）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

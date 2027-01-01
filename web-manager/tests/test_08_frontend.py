@@ -134,13 +134,14 @@ class TestI18nModule(unittest.TestCase):
 
 class TestApiCoverage(unittest.TestCase):
     def test_frontend_calls_have_backend_routes(self):
-        calls = set(re.findall(r"(?:api|post)\('(/api/[a-z/]+)", HTML))
+        calls = set(re.findall(r"(?:api|post)\('(/api/[a-z0-9/]+)", HTML))
         src = open(os.path.join(BASE, "wechat_manager.py"), encoding="utf-8").read()
-        tpl_src = open(os.path.join(BASE, "reimburse_templates.py"), encoding="utf-8").read()
-        mc_src = open(os.path.join(BASE, "monthly_close.py"), encoding="utf-8").read()
-        routes = set(re.findall(r'path == "(/api/[a-z/]+)"', src))
-        routes |= set(re.findall(r'"(/api/[a-z/]+)"', tpl_src))
-        routes |= set(re.findall(r'"(/api/[a-z/]+)"', mc_src))
+        routes = set(re.findall(r'path == "(/api/[a-z0-9/]+)"', src))
+        # 领域模块（含 p2_api.ROUTES）的路由字面量一并纳入静态核对
+        import glob
+        for path in glob.glob(os.path.join(BASE, "*.py")):
+            with open(path, encoding="utf-8") as f:
+                routes |= set(re.findall(r'"(/api/[a-z0-9/]+)"', f.read()))
         self.assertEqual(sorted(calls - routes), [], "前端调用了不存在的接口")
 
     def test_known_routes_present(self):

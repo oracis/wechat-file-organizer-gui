@@ -15,7 +15,7 @@
 - **不解密微信数据库、不抓内存密钥、不关 SIP、不读聊天记录**；
 - **不联网上传、不收集凭据**，核心逻辑仅用 Python 标准库（进程内 zero-subprocess，通过系统原生 API 完成打开/回收/OCR）；
 - **实现级路径边界**：`pathguard` 逐级 realpath 校验、fail-closed 卷判定、精确文件级登记、一次性高危令牌与会话头隔离；
-- **740 例自动化测试**覆盖路径穿越、越权预览、CSRF、符号链接逃逸与 CSV/Excel 公式注入等安全边界。
+- **760 例自动化测试**覆盖路径穿越、越权预览、CSRF、符号链接逃逸、CSV/Excel 公式注入、源-副本腾空间确认门、别名 CSV 导入与到期提醒项目视图等安全边界。
 
 代价是**无法精确还原每条文件的发送人 / 群名**（该信息存在加密数据库里）。我们用「别名映射 + 可解释线索（置信度与逐条依据）」做保守推断，手动标注始终优先——宁可不猜，也不越界。
 
@@ -259,7 +259,7 @@ python3 -m pip install pyinstaller pillow pyzipper
 pyinstaller --windowed --name WeChatFileOrganizer --add-data "web-manager:web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py
 # 产物 dist/WeChatFileOrganizer.app；如需安装包：
 pkgbuild --root dist --identifier com.oracis.wechat-file-organizer \
-  --version 1.24.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
+  --version 1.25.0 --install-location /Applications WeChatFileOrganizer-macOS-arm64.pkg
 ```
 
 ---

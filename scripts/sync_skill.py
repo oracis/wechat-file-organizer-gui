@@ -42,6 +42,13 @@ SHARED_MODULES = (
     "web_app_v2.py",
     "web_style.py",
     "wechat_manager.py",
+    # P2 四件套（腾空间向导 / 别名 CSV / PDF 状态 / 到期提醒与项目视图）
+    "space_wizard.py",
+    "alias_import.py",
+    "pdf_status.py",
+    "due_reminder.py",
+    "p2_api.py",
+    "web_app_v3.py",
 )
 SKILL_DOCS = ("SKILL.md", "manifest.yaml")
 

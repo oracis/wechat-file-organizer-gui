@@ -33,6 +33,7 @@ PATH_ATTRS = (
     "BACKUP_TASKS_INDEX", "PORTABLE_IMPORTS_INDEX", "SHARE_FILES_INDEX",
     "RULES_PATH", "TAGS_PATH", "EVENTS_PATH", "SENDERS_PATH", "INDEX_PATH",
     "VAULT_DIR", "INVOICE_PATH", "SHARE_DIR", "SHARE_HISTORY", "TOKEN_PATH",
+    "P2_VIEWS_PATH",
     "ARCHIVE_LOG_PATH", "ALIASES_PATH", "TPL_PATH", "EXC_PATH",
 )
 
@@ -84,6 +85,7 @@ class Sandbox:
             "SHARE_DIR": os.path.join(self.state, "shares"),
             "SHARE_HISTORY": os.path.join(self.state, "share_history.json"),
             "TOKEN_PATH": os.path.join(self.state, "web.token"),
+            "P2_VIEWS_PATH": os.path.join(self.state, "p2_views.json"),
             "ARCHIVE_LOG_PATH": os.path.join(self.state, "archive_log.jsonl"),
             "ALIASES_PATH": os.path.join(self.state, "aliases.json"),
             "TPL_PATH": os.path.join(self.state, "reimburse_templates.json"),
@@ -218,20 +220,26 @@ class Sandbox:
             body = raw if isinstance(raw, bytes) else str(raw).encode("utf-8")
         elif data is not None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=body,
-                                     method=method or ("POST" if body is not None else "GET"))
-        # v2.9.1：回环服务要求会话令牌；测试默认携带有效 X-Session-Token 请求头
-        req.add_header("X-Session-Token", m.ACCESS_TOKEN)
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
-            req.add_header("X-CSRF-Token", m.CSRF_TOKEN)
-        for k, v in (headers or {}).items():
-            req.add_header(k, v)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, dict(r.headers), r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, dict(e.headers), e.read()
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url, data=body,
+                method=method or ("POST" if body is not None else "GET"))
+            # v2.9.1：回环服务要求会话令牌；测试默认携带有效 X-Session-Token 请求头
+            req.add_header("X-Session-Token", m.ACCESS_TOKEN)
+            if body is not None:
+                req.add_header("Content-Type", "application/json")
+                req.add_header("X-CSRF-Token", m.CSRF_TOKEN)
+            for k, v in (headers or {}).items():
+                req.add_header(k, v)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, dict(r.headers), r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, dict(e.headers), e.read()
+            except (ConnectionAbortedError, ConnectionResetError):
+                # Windows 回环高并发下偶发 WinError 10053，重试一次消除测试抖动
+                if attempt:
+                    raise
 
     def api(self, path, data=None, **kw):
         """请求并解析 JSON，返回 (status, dict)。"""

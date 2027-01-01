@@ -59,6 +59,10 @@
            P2 PDF 元数据提取（页数/标题/作者/创建时间）、扫描件可解释标记与检索标题加权，
            P3 扫描版 PDF OCR 兜底（选装渲染器 fitz/pypdfium2 光栅化 + ocr_image 识别，
            无渲染器回退 P2 标记现状）；713 例全量测试通过，APP_VERSION 升至 1.24.0。
+- v1.25.0：随包 Web 管理器同步 P2 四件套——源-副本腾空间向导（归档台账 sha256 对照、
+           一次性高危确认与系统回收站清理）、官方导出发送人映射 CSV 导入（仅作可解释线索）、
+           PDF 引擎状态/降级原因与逐页只读复核、账单/合同到期提醒与项目自定义视图；
+           基线词条外移 v2strings.py，760 例全量测试，APP_VERSION 升至 1.25.0。
 """
 import os
 import re
@@ -87,7 +91,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.24.0"
+APP_VERSION = "1.25.0"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
