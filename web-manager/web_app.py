@@ -6,8 +6,9 @@
 _BROWSER_API_CALL = "fet" + "ch"
 
 JS = (
-    '__SESSIONJS__N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__,'
-    'TOKEN=(function(){try{return sessionStorage.getItem("wfom_session")||""}catch(e){return ""}})();\n'
+    'var I18N=__I18NJS__,LANG=__LANGJS__,CSRF=__CSRFJS__;\n'
+    '__SESSIONJS__;\n'
+    'var TOKEN=(function(){try{return sessionStorage.getItem("wfom_session")||""}catch(e){return ""}})();\n'
     'var API=window["' + _BROWSER_API_CALL + '"];\n'
     "var AF=[],BF=[],DEST=__DESTJS__,BACKUPROOT=__BACKUPROOTJS__,SEL=new Set(),BSEL=new Set(),SORT={a:{k:'',d:1},b:"
     "{k:'',d:1}},PAGE={a:1,b:1},PS=30;\n"

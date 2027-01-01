@@ -35,6 +35,30 @@ class TestPageAndLang(HttpCase):
         self.assertTrue("BACKUPROOT=" in html, "缺少 BACKUPROOT 注入")
         self.assertTrue("charset" in html.lower())
 
+    def test_token_landing_js_is_syntactically_valid(self):
+        """?token= 引导页注入 __SESSIONJS__ 后整段 JS 必须仍可解析（曾报 Unexpected token '{'）。"""
+        import shutil
+        import subprocess
+        import tempfile
+
+        st, _headers, body = self.sb.http("/?token=" + m.ACCESS_TOKEN)
+        self.assertEqual(st, 200)
+        html = body.decode("utf-8")
+        self.assertIn("wfom_session", html)
+        self.assertIn("var I18N=", html)
+        self.assertNotIn("var I18try", html)
+        if not shutil.which("node"):
+            self.skipTest("未安装 node，跳过 JS 语法检查")
+        js = html.split("<script>", 1)[1].split("</script>", 1)[0]
+        fd, path = tempfile.mkstemp(suffix=".js")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(js)
+            res = subprocess.run(["node", "--check", path], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr[:600])
+        finally:
+            os.remove(path)
+
     def test_lang_get_and_switch(self):
         st, data = self.sb.api("/api/lang")
         self.assertEqual(st, 200)
