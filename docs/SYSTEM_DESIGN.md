@@ -258,8 +258,8 @@ flowchart TB
 
 ## 8. 打包与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,544,885 B，SHA-256 `1fa59fbb0d68cff253e69ccf93a768e61e96ee4e76d7c5592a332598a386c7b0`）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 57 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 317 模块含 `source_dir` 等；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
-- **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 13 个 Python 模块 + 图标 / 配置示例）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,754,157 B，SHA-256 `5f459a1efe6d33576d667f9ae54c80527533bd3ac7e0f43141d8051d776166e5`，UTF-8 `build.bat` 重建于 2027-01-01，重建会因内嵌时间戳变化，以 `scripts/package_tool.py verify` 实测为准）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 69 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 含 `source_dir` 与动态导入 / 共享必需模块（7/7）；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
+- **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 14 个 Python 共享模块 + 图标 / 配置示例；由 `scripts/sync_skill.py` 一键同步 16 件）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
 ---
 
@@ -287,7 +287,7 @@ flowchart TB
 | 检索命中页 / 图片附件 / 财务口径 | `test_50_pdfpack.py` | `amount_to_cn` 人民币大写（零/整/角分/亿分段/负数）、`page_texts` 逐页文本层（手写字面串多页件、垃圾件降级、自举 CID 件页数正确）、JPEG SOF 尺寸解析与 PNG 最小解码（RGB/BGRA/灰度/调色板往返、坏深色型拒绝）、图片页嵌入（JPEG DCTDecode 直通 / PNG FlateDecode、超限与页数上限降级、垃圾与不支持格式登记）、`build_reimburse_pdf` 集成（附件页码索引连续、附件清单页、raw 页页脚 `/WFO1` 修复回归、缺失/不支持件登记）、`extract_pdf_pages` 四分支（文本层逐页/OCR 逐页/加密 None/包装两元组）、检索 `hp` 命中页（有 pt/无 pt/无页命中）、打包集成含图片、前端 hp 角标与词条 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：通过 740 / 失败 0 / 错误 0 / 跳过 0（199.9s；需安装可选依赖 `pyzipper` 以覆盖 AES 加密分支）。命令：
+**当前基线（2027-01-01 实测）**：套件 740 例；本机通过 735 / 失败 0 / 错误 0 / 跳过 5（188.5s；5 例均为 `test_49_pdfocr`，需 PDF 渲染器 `fitz`/`pypdfium2` 与可嵌入中文字体，未装齐时按设计降级跳过，装齐后为 740 / 0 / 0 / 0）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

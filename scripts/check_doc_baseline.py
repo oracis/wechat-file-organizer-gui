@@ -23,7 +23,8 @@
 
 范围说明：CHANGELOG.md、历史一页说明与发版操作手册含历史版本示例数字，默认不纳入；
           SYSTEM_DESIGN.md §3.3.1/§3.3.2 的「> **状态**」行为历史表述，测试例数豁免；
-          实测耗时仅作 INFO 提示（随机器波动），不作为漂移。可用 --file 追加核对文件。
+          实测耗时仅作 INFO 提示（随机器波动），不作为漂移；跳过例数如实核对。
+          可用 --file 追加核对文件。
 """
 import argparse
 import glob
@@ -51,8 +52,10 @@ RE_SIZE = re.compile(r"(?<![\d,])([\d]{1,3}(?:,\d{3})+|\d{7,})\s*B\b")
 RE_SHA = re.compile(r"\b([0-9a-f]{64})\b")
 RE_EMBEDDED = re.compile(r"(\d+)\s*个(?:\s*`?\.py`?|\s*）|\s*;)")
 RE_TEST_FILES = re.compile(r"(\d+)\s*个\s*`test_\*\.py`")
-RE_PASS_LINE = re.compile(
-    r"通过\s*(\d+)\s*/\s*失败\s*(\d+)\s*/\s*错误\s*(\d+)\s*/\s*跳过\s*(\d+)")
+RE_PASS_LINES = (
+    re.compile(r"通过\s*(\d+)\s*/\s*失败\s*(\d+)\s*/\s*错误\s*(\d+)\s*/\s*跳过\s*(\d+)"),
+    re.compile(r"(\d+)\s*例通过[，,]\s*(\d+)\s*失败\s*/\s*(\d+)\s*错误\s*/\s*(\d+)\s*跳过"),
+)
 RE_TEST_COUNTS = (
     re.compile(r"(?<![\d])([1-9]\d{1,4})\s*例(?:全量测试|自动化测试|测试|验收|通过)"),
     re.compile(r"随包\s*([1-9]\d{1,4})\s*例"),
@@ -227,9 +230,10 @@ def check_documents(measured, files=None):
                         if int(hit.group(1)) != total:
                             add("测试例数", "%d 例" % total,
                                 line[hit.start():hit.end()])
-                pm = RE_PASS_LINE.search(line)
-                if pm and tuple(int(pm.group(i)) for i in range(1, 5)) != counts:
-                    add("通过/失败/错误/跳过", "%d/%d/%d/%d" % counts, pm.group(0))
+                for pass_pat in RE_PASS_LINES:
+                    pm = pass_pat.search(line)
+                    if pm and tuple(int(pm.group(i)) for i in range(1, 5)) != counts:
+                        add("通过/失败/错误/跳过", "%d/%d/%d/%d" % counts, pm.group(0))
 
             # ⑤ test_*.py 文件数
             if nfiles is not None:
@@ -247,7 +251,7 @@ def check_documents(measured, files=None):
 
             # ⑦ 全量测试耗时仅作 INFO（不含局部功能耗时）
             if ("实测" in line and
-                    (RE_PASS_LINE.search(line) or any(
+                    (any(p.search(line) for p in RE_PASS_LINES) or any(
                         k in line for k in ("全量", "测试套件", "run_all")))):
                 for hit in RE_DURATION.finditer(line):
                     if "elapsed" in m and abs(float(hit.group(1)) - m["elapsed"]) > 1.0:
@@ -294,8 +298,8 @@ def main(argv=None):
              measured.get("test_total"), measured.get("test_passed"),
              measured.get("test_skipped"), measured.get("test_file_count")))
     if measured.get("test_skipped"):
-        print("[WARN] 有 %d 例跳过（通常是可选依赖 pyzipper 未安装；"
-              "若要对齐「0 跳过」基线，请用装齐可选依赖的解释器重跑）"
+        print("[WARN] 有 %d 例跳过（多为可选依赖未装齐，如 PDF 渲染器 fitz/pypdfium2、"
+              "可嵌入中文字体或 pyzipper；详细原因见 run_all -v 的 skipped 行）"
               % measured["test_skipped"])
     print("核对 %d 份基线文档：漂移 %d 处，提示 %d 处" % (nfiles, len(drift), len(info)))
     for rel, lineno, kind, expect, seen in drift:
