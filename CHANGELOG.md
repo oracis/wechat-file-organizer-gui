@@ -16,6 +16,11 @@
 - `scripts/build_wheel.py` 构建 `dist/wechat_file_organizer-1.25.5-py3-none-any.whl`：33 个条目 / 336,785 字节 / sha256 `26c0bbb485856a1acd54a34eb7f7b33e47a94f48ed486c0733fcc8ae333468c7`；内置核验通过（RECORD 哈希 / 版本 1.25.5 / 随包源与仓库逐字节一致 / 全 LF）。
 - 解压冒烟：独立临时目录中 `python -W error::FutureWarning -m wechat_file_organizer --web-server --port <随机>` 的 `/api/health` 返回 `{"ok": true, "service": "wechat-file-organizer"}`、无警告输出；退出无残留进程。自动打包仍只产 exe，wheel 需显式执行 `python scripts/build_wheel.py`。
 
+### 补打 1.25.5 Web-only wheel（2027-01-01）
+
+- `scripts/build_wheel.py` 新增 `web-only` / `verify-web` 目标，构建 `dist/wechat_file_organizer_web-1.25.5-py3-none-any.whl`：29 个条目 / 273,396 字节 / sha256 `1af85769cac08965900f9f1209a8a7f07fc1cdaa7b08576acac5ef0b6cdb9deb`。仅收 `web-manager/*.py` 与纯标准库 `web_bridge.py`，不含 GUI/Tkinter 模块；包目录与一体版分离，`python -m wechat_file_organizer_web` 入口互不冲突，控制台脚本 `wechat-file-organizer-web` 与一体版同名故两种分发二选一安装。内置核验通过（RECORD 哈希 / 版本与包名 / 无 GUI 模块 / 随包源与仓库逐字节一致 / 全 LF）；一体版 wheel SHA 未变（`26c0bbb4…`）。
+- 解压冒烟：包内源码 0 处 `tkinter` / `manager_ui` 命中；`python -W error::FutureWarning -m wechat_file_organizer_web --port <随机>` 的 `/api/health` 返回 `{"ok": true, "service": "wechat-file-organizer"}`、无警告输出；占用端口以 rc=2 给出中文换端口诊断；`--host 0.0.0.0` 被 `ValueError: invalid host (loopback only)` 拒绝。
+
 ## [1.25.4] - 2027-01-01
 
 P0 两项全部收口（`--port` 失效已于 1.25.1 修复，本轮补齐「端口占用误判 + 启动失败无诊断」）：
