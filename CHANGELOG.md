@@ -17,11 +17,12 @@
 - `dist/wechat_file_organizer-1.25.6-py3-none-any.whl`（一体版）：33 个条目 / 337,240 字节 / SHA-256 `905edbe99db05e3ac1a01f75fb628ea4b2b66fd8e1d597b1b85e478398db2311`。
 - `dist/wechat_file_organizer_web-1.25.6-py3-none-any.whl`（Web-only）：29 个条目 / 273,755 字节 / SHA-256 `0a628ddb8f9174e1d1e65d5971631458c07dd4ebb93e59f17dbfc455e096b2c7`。两版 wheel 内置核验均通过；自动打包只产 exe，wheel 需显式执行 `python scripts/build_wheel.py` / `web-only`。
 
-### 技能包 2.12.16 与 SkillHub 发布（2027-01-01）
+### 技能包 2.12.16 与 SkillHub / ClawHub 发布（2027-01-01）
 
 - `skill/SKILL.md`、`skill/manifest.yaml` 版本由 `2.12.15` 升至 `2.12.16`，description 末段补 v2.12.16 请求错误提示细化、端口指纹探测与诊断、PyMuPDF 无弃用警告及带令牌引导页 JS 修复口径；正文本地 Web 管理器条目同步版本、自定义回环端口与 `web_app_v3.py` 协同模块；`scripts/sync_skill.py` 同步至本机已安装技能包，22/22 受管文件一致。
 - `web-manager/tests/test_36_21215_closing.py` 的版本对齐断言改为从 `SKILL.md` / `manifest.yaml` 动态读取并比较一致且不低于 2.12.15，避免技能包例行升版造成 exe 内嵌测试源码与仓库漂移；因内嵌源码变化，用 UTF-8 `build.bat --nopause` 重建 1.25.6 exe 并回填体积/SHA 口径，两版 wheel 不含测试文件故 SHA 不变。
 - SkillHub 发布回执：`wechat-file-organizer` `2.12.16`，`skillId 181903` / `versionId 677913`，27 文件 / 分类 `office-efficiency`（`office-automation`、`office-doc`）/ 图标两步上传 `iconAuditStatus: pending`；预检 0 ERROR / 0 WARN，版本检查 `2.12.16 > 2.12.15`。后台 `mine` 为 `status: listed`、`reviewStatus: pending`，公开搜索索引仍显示 2.12.15（审核延迟，按规范不重发）；ClawHub 沿用 2026-12-29 决策不发布。
+- ClawHub 发布回执：用户明确要求按 `2.12.16` 推送，`clawhub skill publish ... --version 2.12.16 --categories productivity` 返回 `Update submitted for wechat-file-organizer@2.12.16; pending security scans before it becomes public.`（提交成功，安全扫描待审；`verify --version 2.12.16` 返回 `Version not found` 属审核期正常）。此前 2.12.15 安全判定为 `decision: fail / security.status_not_clean`，2.12.16 未改动此前命中的核心路径边界实现，是否转 clean 以平台扫描结论为准，不重复试探。
 - 验证：全量 783 例（783 通过 / 0 失败 / 0 错误 / 0 跳过，198.9s）；`check_doc_baseline.py` 0 漂移；`check_eol.py` 107 LF；`sync_skill.py --check` 22/22。
 
 ## [1.25.5] - 2027-01-01
