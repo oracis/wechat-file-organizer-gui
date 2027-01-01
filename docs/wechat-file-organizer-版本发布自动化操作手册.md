@@ -128,7 +128,7 @@ python scripts/sync_skill.py --check    # 只核验，有漂移退出码 1
 
 核验口径（package_tool.py verify，三项全过输出 `[OK]`）：
 
-1. CArchive 内嵌 `web-manager/*.py` 与仓库逐字节一致（当前 69 个）；
+1. CArchive 内嵌 `web-manager/*.py` 与仓库逐字节一致（当前 76 个）；
 2. 主脚本字节码含当前版本号；
 3. `PYZ-00.toc` 含 7 项必需模块（`http.server` / `webbrowser` / `wechat_manager` / `pyzipper` / `source_dir` / `monthly_close` / `reimburse_templates`）。
 
