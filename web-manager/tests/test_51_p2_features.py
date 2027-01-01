@@ -14,6 +14,7 @@ import wechat_manager as m  # noqa: E402
 import space_wizard  # noqa: E402
 import alias_import  # noqa: E402
 import pdf_status  # noqa: E402
+import pdfocr  # noqa: E402
 import due_reminder  # noqa: E402
 import p2_api  # noqa: E402
 import web_app_v3  # noqa: E402
@@ -150,6 +151,20 @@ class TestPdfStatus(unittest.TestCase):
         self.assertEqual(pdf_status.explain_meta({"encrypted": True, "pages": 9}),
                          ["encrypted", "limit"])
         self.assertEqual(pdf_status.explain_meta({"scanned": True}), ["scanned"])
+
+    def test_api_status_uses_ocr_engine_probe(self):
+        # ocr_image 是需要图片路径的识别函数，无参调用恒为空串；
+        # 状态接口必须探测 ocr_engine，否则 ready 恒为 false 且误报 no_ocr。
+        import p2_api
+        with mock.patch.object(m, "ocr_engine", return_value=("windows", "")), \
+             mock.patch.object(pdfocr, "available", return_value="pymupdf"), \
+             mock.patch.object(pdf_status.pdfout, "find_cjk_font",
+                               return_value="C:/Windows/Fonts/msyh.ttc"):
+            s = p2_api.dispatch("GET", "/api/p2/pdf/status")
+            self.assertTrue(s["ocr"])
+            self.assertTrue(s["ready"])
+            self.assertEqual(s["reasons"], [])
+            self.assertEqual(p2_api.dispatch("GET", "/api/p2/status")["pdf"], s)
 
     def test_page_review_guard_and_text_layer(self):
         with sandbox.Sandbox() as sb:

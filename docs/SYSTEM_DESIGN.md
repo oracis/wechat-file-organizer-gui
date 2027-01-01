@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.25.2** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（769 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.25.3** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（770 例全量测试）** / skill 包 **2.12.15**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -53,7 +53,7 @@ flowchart TB
 
 | 文件 | 规模 | 职责 | 备注 |
 |---|---:|---|---|
-| `main.py` | 2,764 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.25.2` | 仅标准库 + 可选 Pillow |
+| `main.py` | 2,764 行 | 桌面 GUI 主程序：三步向导、扫描/归类、筛选、缩略图、清理、更新检查、`APP_VERSION=1.25.3` | 仅标准库 + 可选 Pillow |
 | `source_dir.py` | 139 行 | 纯标准库配置原子读写与 `last_source_dir` 记忆、微信文件目录探测 | 无 GUI 依赖，可被单测直接覆盖，已入 PYZ |
 | `manager_ui.py` | 1,307 行 | 桌面「文档管理」页：搜索/筛选/排序/分页/多选/工具栏/归类目录迁移 | 顶层 Notebook 双视图 |
 | `web_bridge.py` | 243 行 | 双入口分流、`--host/--port` 解析与地址透传、子进程拉起、健康探测、令牌读取、同名模块清理 | 所有 I/O 可注入，便于单测 |
@@ -293,7 +293,7 @@ flowchart TB
 | P2 四件套（腾空间向导 / 别名 CSV / PDF 状态 / 到期提醒） | `test_51_p2_features.py` | `space_wizard.analyze` 六种原因分支、台账预览与一次性高危确认令牌（一次性消费/串用拒绝）、源文件回收守卫；`alias_import.parse_csv` UTF-8 BOM/GB18030/无表头/二进制与超限拒绝、别名组合并去重与原子保存；`pdf_status.status` 引擎状态与降级原因、`page_review` 授权守卫/文本层/加密件；`due_reminder` 字段与标题日期提取、过期/临近/近期分级、排除已撤销、视图原子存取与损坏回退、视图筛选；`/api/p2/*` HTTP 全链路与 CSRF 守卫、前端词条与绑定 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：套件 769 例；本机通过 764 / 失败 0 / 错误 0 / 跳过 5（219.1s；5 例均为 `test_49_pdfocr`，需 PDF 渲染器 `fitz`/`pypdfium2` 与可嵌入中文字体，未装齐时按设计降级跳过，装齐后为 769 / 0 / 0 / 0）。命令：
+**当前基线（2027-01-01 实测）**：通过 770 / 失败 0 / 错误 0 / 跳过 0（217.6s；已安装可选 PDF 渲染器 PyMuPDF 与可嵌入中文字体，进程内 OCR 就绪；未装渲染器时 `test_49_pdfocr` 按设计降级跳过）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py

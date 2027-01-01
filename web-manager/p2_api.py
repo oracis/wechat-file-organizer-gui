@@ -35,6 +35,19 @@ def _q(params, key, default=""):
     return val if val is not None else default
 
 
+def _ocr_ready(m):
+    """探测进程内 OCR 引擎是否可用（ocr_engine 返回 (engine, exe)）。
+
+    注意：m.ocr_image 是识别函数而非探测器，无参调用恒返回空串，不能作为 ocr_fn 传入。
+    """
+    engine = getattr(m, "ocr_engine", None)
+    try:
+        kind = (engine() or ("", ""))[0] if callable(engine) else ""
+    except Exception:
+        kind = ""
+    return bool(kind)
+
+
 def dispatch(method, path, params=None, data=None):
     """wechat_manager.Handler 的 /api/p2/* 统一派发入口。"""
     import wechat_manager as m
@@ -44,12 +57,12 @@ def dispatch(method, path, params=None, data=None):
         if path == "/api/p2/status":
             return {"ok": True,
                     "space": space_wizard.preview(m)["summary"],
-                    "pdf": pdf_status.status(ocr_fn=getattr(m, "ocr_image", None)),
+                    "pdf": pdf_status.status(ocr_fn=lambda: _ocr_ready(m)),
                     "due": due_reminder.api_due(m)["summary"]}
         if path == "/api/p2/space/preview":
             return space_wizard.preview(m)
         if path == "/api/p2/pdf/status":
-            return pdf_status.status(ocr_fn=getattr(m, "ocr_image", None))
+            return pdf_status.status(ocr_fn=lambda: _ocr_ready(m))
         if path == "/api/p2/pdf/pages":
             return pdf_status.page_review(_q(params, "path"), m)
         if path == "/api/p2/due/list":

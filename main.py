@@ -65,7 +65,7 @@
            基线词条外移 v2strings.py，760 例全量测试，APP_VERSION 升至 1.25.0。
 - v1.25.1：修复 `--web-server --port` 失效（P0）——桥接与 Web 服务统一解析
            `--host/--port` 及 `WFOM_HOST/WFOM_PORT`，仅允许回环地址，监听、探测、
-           启动子进程与引导 URL 全部跟随自定义端口；768 例全量测试。
+           启动子进程与引导 URL 全部跟随自定义端口；770 例全量测试（零跳过）。
 - v1.25.2：修复带 `?token=` 引导访问首页时前端整段 JS 语法错误（P0）——
            `__SESSIONJS__` 注入与 `var I18N` 声明解耦，模板与两种注入结果
            均通过 JS 语法校验；769 例全量测试。
@@ -97,7 +97,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.2"
+APP_VERSION = "1.25.3"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
