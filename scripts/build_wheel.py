@@ -23,10 +23,12 @@
 
 用法：
     python scripts/build_wheel.py                     构建一体版 + 内置核验
-    python scripts/build_wheel.py verify <whl>        只核验一体版已有产物
     python scripts/build_wheel.py web-only            构建 Web-only 版 + 内置核验
+    python scripts/build_wheel.py all                 构建两版（一体版 + Web-only）+ 内置核验
+    python scripts/build_wheel.py verify <whl>        只核验一体版已有产物
     python scripts/build_wheel.py verify-web <whl>    只核验 Web-only 版已有产物
 仅标准库；zip 条目时间戳固定，重复构建的 SHA-256 一致。
+APP_VERSION 变更提交时由 post-commit 钩子自动调用 `all` 目标，与 exe 一并产出。
 """
 import base64
 import hashlib
@@ -386,6 +388,10 @@ def main(argv):
     if cmd == "web-only":
         whl = build_web(version)
         return verify_whl(whl, version, web=True)
+    if cmd == "all":
+        rc_full = verify_whl(build(version), version, web=False)
+        rc_web = verify_whl(build_web(version), version, web=True)
+        return rc_full or rc_web
     whl = build(version)
     return verify_whl(whl, version, web=False)
 
