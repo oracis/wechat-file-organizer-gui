@@ -911,6 +911,58 @@ def reimburse_groups(records, event="", attach_mode="auto"):
     return out
 
 
+# 报销打印页排版 token：参考 alchaincyf/huashu-md-html 的 report 主题
+# （templates/report/theme.css，MIT 协议）提炼，仅取白皮书风配色/字体/表格密度，
+# 不引入其正文文章规则；保留本项目 A4 打印分页与离线单文件约束。
+_PRINT_THEME_CSS = (
+    ":root{"
+    "--ink:#14181f;--ink-soft:#3c4451;--ink-mute:#6c7686;"
+    "--rule:#dde2ea;--rule-strong:#b9c1cf;--paper:#ffffff;--paper-soft:#f6f8fb;"
+    "--accent:#1f4ea8;--row-alt:#fafbfd;"
+    "--font-sans-zh:'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;"
+    "--font-sans-en:'Inter','IBM Plex Sans',-apple-system,BlinkMacSystemFont,"
+    "'Helvetica Neue',sans-serif}"
+    "@page{size:A4 portrait;margin:14mm}"
+    "body{font-family:var(--font-sans-en),var(--font-sans-zh);"
+    "color:var(--ink);font-size:11px;line-height:1.75;margin:0;"
+    "background:var(--paper);font-variant-numeric:tabular-nums}"
+    ".noprint{background:var(--paper-soft);border:1px solid var(--rule);"
+    "border-left:3px solid var(--accent);padding:8px 12px;"
+    "margin-bottom:12px;border-radius:4px;color:var(--ink-soft)}"
+    "h1{font-size:19px;margin:0 0 4px;color:var(--ink);font-weight:700;"
+    "letter-spacing:-.014em;border-bottom:2px solid var(--ink);padding-bottom:6px}"
+    ".meta{color:var(--ink-mute);margin-bottom:12px;font-size:10px;letter-spacing:.04em}"
+    ".sum{display:flex;gap:18px;border-top:2px solid var(--ink);"
+    "border-bottom:1px solid var(--rule-strong);padding:8px 0;margin-bottom:14px;"
+    "color:var(--ink-soft)}"
+    ".sum b{font-size:14px;color:var(--ink);font-variant-numeric:tabular-nums}"
+    "h2{font-size:13px;margin:16px 0 6px;color:var(--ink);"
+    "border-top:1px solid var(--rule);padding-top:6px;page-break-after:avoid}"
+    ".gmeta{color:var(--ink-mute);margin-bottom:6px;font-size:10px}"
+    "table{width:100%;border-collapse:collapse;table-layout:fixed;"
+    "margin-bottom:8px;font-variant-numeric:tabular-nums}"
+    "thead{background:var(--paper-soft);border-top:2px solid var(--ink);"
+    "border-bottom:1px solid var(--rule-strong)}"
+    "th,td{border:1px solid var(--rule);padding:5px 6px;word-break:break-all;"
+    "vertical-align:top;text-align:left}"
+    "th{background:var(--paper-soft);font-weight:600;color:var(--ink);"
+    "font-size:10px;letter-spacing:.04em}"
+    "tbody tr:nth-child(even){background:var(--row-alt)}"
+    "tr{page-break-inside:avoid}"
+    ".att{background:var(--paper-soft);color:var(--ink-soft)}"
+    ".num{text-align:right;font-variant-numeric:tabular-nums lining-nums}"
+    ".sub{text-align:right;font-weight:600;color:var(--ink-soft)}"
+    ".small{font-size:10px;color:var(--ink-mute)}"
+    ".subm{background:var(--paper-soft);border:1px solid var(--rule);"
+    "border-left:3px solid var(--accent);padding:7px 10px;"
+    "margin-bottom:12px;border-radius:4px;color:var(--ink-soft)}"
+    ".sign{margin-top:22px;display:flex;gap:32px;page-break-inside:avoid}"
+    ".sign div{flex:1;border-top:1px solid var(--rule-strong);padding-top:6px}"
+    "@media print{body{background:white;color:black}"
+    ".noprint{display:none}thead{display:table-header-group}}"
+)
+
+
 def to_print_html(records, title="", event="", exceptions=None, submission=None):
     """生成单文件 A4 纵向打印页（无外链、无脚本），浏览器打印即可另存 PDF。
 
@@ -929,33 +981,7 @@ def to_print_html(records, title="", event="", exceptions=None, submission=None)
     parts = [
         "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
         "<title>%s</title><style>" % _html_safe(head_title),
-        "@page{size:A4 portrait;margin:14mm}"
-        "body{font-family:'Microsoft YaHei','PingFang SC',SimSun,sans-serif;"
-        "color:#1f2937;font-size:11px;line-height:1.5;margin:0}"
-        ".noprint{background:#eef4ff;border:1px solid #c7d8f5;padding:8px 12px;"
-        "margin-bottom:12px;border-radius:4px;color:#1f3864}"
-        "h1{font-size:18px;margin:0 0 4px;color:#16365c}"
-        ".meta{color:#5b6b7c;margin-bottom:12px}"
-        ".sum{display:flex;gap:18px;border-top:2px solid #16365c;"
-        "border-bottom:1px solid #cbd5e1;padding:8px 0;margin-bottom:14px}"
-        ".sum b{font-size:14px;color:#16365c}"
-        "h2{font-size:13px;margin:16px 0 6px;color:#16365c;"
-        "border-left:3px solid #2f6db3;padding-left:8px;page-break-after:avoid}"
-        ".gmeta{color:#64748b;margin-bottom:6px}"
-        "table{width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:8px}"
-        "th,td{border:1px solid #cbd5e1;padding:5px 6px;word-break:break-all;"
-        "vertical-align:top;text-align:left}"
-        "th{background:#d9e2f3;font-weight:600;color:#16365c}"
-        "tr{page-break-inside:avoid}"
-        ".att{background:#f5f7fa;color:#475569}"
-        ".num{text-align:right;font-variant-numeric:tabular-nums}"
-        ".sub{text-align:right;font-weight:600;color:#16365c}"
-        ".small{font-size:10px;color:#64748b}"
-        ".subm{background:#f5f8fd;border:1px solid #c7d8f5;padding:7px 10px;"
-        "margin-bottom:12px;border-radius:4px;color:#1f3864}"
-        ".sign{margin-top:22px;display:flex;gap:32px;page-break-inside:avoid}"
-        ".sign div{flex:1;border-top:1px solid #94a3b8;padding-top:6px}"
-        "@media print{.noprint{display:none}}",
+        _PRINT_THEME_CSS,
         "</style></head><body>",
         "<div class=\"noprint\">打印提示：在浏览器中按 Ctrl+P（macOS 为 ⌘P），"
         "目标选择「另存为 PDF」、纸张 A4 纵向、勾选「背景图形」即可生成合并打印 PDF。"

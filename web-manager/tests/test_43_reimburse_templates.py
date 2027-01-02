@@ -617,6 +617,25 @@ class TestSubmissionInjection(unittest.TestCase):
             self.assertIn("zh", m.V2_STRINGS[k])
             self.assertIn("en", m.V2_STRINGS[k])
 
+    def test_print_html_report_theme_keeps_offline_and_print_rules(self):
+        html = invoice.to_print_html([], title="报销清单")
+        # 白皮书风排版 token（参考 huashu-md-html / report 主题，MIT）
+        for token in ("--ink:#14181f", "--paper-soft:#f6f8fb",
+                      "--accent:#1f4ea8", "line-height:1.75",
+                      "PingFang SC", "tbody tr:nth-child(even)"):
+            self.assertIn(token, html)
+        # 打印分页、金额数字对齐、离线无外链/无脚本底线不变
+        for rule in ("@page{size:A4 portrait;margin:14mm}",
+                     "@media print{", ".noprint{display:none}",
+                     "thead{display:table-header-group}",
+                     "tr{page-break-inside:avoid}",
+                     "h2{font-size:13px", "page-break-after:avoid",
+                     "font-variant-numeric:tabular-nums"):
+            self.assertIn(rule, html)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        self.assertNotIn("<script", html)
+
 
 if __name__ == "__main__":
     unittest.main()

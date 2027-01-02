@@ -2,8 +2,8 @@
 
 - **版本基线**：桌面 GUI `v1.24.0`、随包 Web 管理器 `v2.12.15 + 事项模板三刀、月度封账、P1/P2/P3 安全加固与 PDF 三档增强`
 - **配套文档**：
-  - `D:/wedoc/wechat-file-organizer-版本变更自动打包全链路验证.md`（机制与验证证据）
-  - `D:/wedoc/wechat-file-organizer-打包与签名实机操作手册.md`（旧手册；其 §A 打包验收已被本手册 §4 自动核验取代，签名部分已决定不实施，仅留档）
+  - `docs/wechat-file-organizer-版本变更自动打包全链路验证.md`（机制与验证证据）
+  - 旧手册 `wechat-file-organizer-打包与签名实机操作手册.md`（已清理：其 §A 打包验收已被本手册 §4 自动核验取代，签名部分已决定不实施，不再保留本地副本）
 - **仓库根目录**：`D:/WorkBuddy/2026-12-09-15-17-24/wechat-file-organizer-gui`，下文命令默认在此目录执行
 - **生效日期**：2026-12-31（自 `845df28` 打包自动化 + post-commit 钩子起）
 
