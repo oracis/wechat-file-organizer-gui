@@ -79,6 +79,10 @@
            的 `import fitz` 弃用警告；780 例全量测试（零跳过）。
 - v1.25.6：细化前端请求失败提示——区分服务未运行、会话过期/服务重启与访问
            被拒绝，附可操作刷新指引并延长提示展示；783 例全量测试（零跳过）。
+- v1.25.7：随包 Web 管理器交付物增强——报销打印页换白皮书风主题（借鉴 huashu-md-html
+           report 主题 token，零外链、保留 A4 打印规则），报销包新增可选「报销事项汇总.docx」
+           （纯标准库 zipfile + OOXML 生成可编辑 Word，零第三方依赖，默认不勾选）；
+           788 例全量测试（782 通过 / 6 例可选依赖降级跳过，零失败/零错误）。
 """
 import os
 import re
@@ -107,7 +111,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.6"
+APP_VERSION = "1.25.7"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
