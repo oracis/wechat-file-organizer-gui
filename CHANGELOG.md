@@ -13,7 +13,9 @@
 
 ### 1.25.7 分发产物（2027-01-02）
 
-- `dist/WeChatFileOrganizer-1.25.7.exe`：22,838,283 B / SHA-256 `198c806f54bf8ead6d653caa298e2eed3c611dee82937a01e72e2b3f0cd654f3`，内嵌 79 个 `.py` 逐字节一致、PYZ 7/7、主脚本字节码含 `1.25.7`，`scripts/package_tool.py verify` 全通过（`main.py` 升版提交 `a277337` 由 post-commit 钩子自动执行 `build.bat --nopause` 产出）；同步覆盖 `dist/WeChatFileOrganizer.exe`。自动打包只产 exe，wheel 未重建。
+- `dist/WeChatFileOrganizer-1.25.7.exe`：22,838,283 B / SHA-256 `198c806f54bf8ead6d653caa298e2eed3c611dee82937a01e72e2b3f0cd654f3`，内嵌 79 个 `.py` 逐字节一致、PYZ 7/7、主脚本字节码含 `1.25.7`，`scripts/package_tool.py verify` 全通过（`main.py` 升版提交 `a277337` 由 post-commit 钩子自动执行 `build.bat --nopause` 产出）；同步覆盖 `dist/WeChatFileOrganizer.exe`。
+- `dist/wechat_file_organizer-1.25.7-py3-none-any.whl`（一体版）：33 个条目 / 340,524 字节 / SHA-256 `b20b21c6bfbd0ff99589aa76d6d6f417b4761d33d3d50cdb961deff57aa41624`。
+- `dist/wechat_file_organizer_web-1.25.7-py3-none-any.whl`（Web-only）：29 个条目 / 276,843 字节 / SHA-256 `61f5ee2789c9c6e34a4c5619f8bb8ea39175df357696eaa1a6fe61d765664aec`。两版 wheel 内置核验均通过（RECORD 哈希 / 版本 1.25.7 / 随包源与仓库逐字节一致 / 全 LF）；自动打包只产 exe，wheel 需显式执行 `python scripts/build_wheel.py` / `web-only`。
 
 ## [1.25.6] - 2027-01-01
 
