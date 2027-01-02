@@ -7,6 +7,14 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.25.7] - 2027-01-02
+
+随包 Web 管理器交付物增强：报销打印页换白皮书风主题（借鉴 `alchaincyf/huashu-md-html` 的 `templates/report/theme.css` token，MIT，提炼为 `_PRINT_THEME_CSS`，保留 `@page A4`、`@media print` 分页规则与无外链无脚本底线）；报销包新增可选「报销事项汇总.docx」（`invoice.py` 新增 `to_docx()`，沿用 `to_xlsx` 的纯标准库 `zipfile` + OOXML 路线，零第三方依赖、zero-subprocess，版式参考 huashu `md_to_docx.py`，`invoice_pack(include_docx=False)` 默认关闭，前端 `invpackdocx` 勾选框 + 中英文案 + API 转发）。测试 783 → 788 例（782 通过 / 0 失败 / 0 错误 / 6 跳过，218.7s）；同步技能包共享模块 22/22 一致、`test_28` JS_V2 载荷哈希更新。明细见本轮提交。
+
+### 1.25.7 分发产物（2027-01-02）
+
+- `dist/WeChatFileOrganizer-1.25.7.exe`：22,838,283 B / SHA-256 `198c806f54bf8ead6d653caa298e2eed3c611dee82937a01e72e2b3f0cd654f3`，内嵌 79 个 `.py` 逐字节一致、PYZ 7/7、主脚本字节码含 `1.25.7`，`scripts/package_tool.py verify` 全通过（`main.py` 升版提交 `a277337` 由 post-commit 钩子自动执行 `build.bat --nopause` 产出）；同步覆盖 `dist/WeChatFileOrganizer.exe`。自动打包只产 exe，wheel 未重建。
+
 ## [1.25.6] - 2027-01-01
 
 细化前端请求失败提示，替换笼统的「请求失败」：服务停止/连接中断提示「无法连接本地服务，请确认服务已启动后刷新页面」，401 提示「会话已过期或服务已重启，请刷新页面重新打开」，403 提示「访问被拒绝，请刷新页面重试」，其余错误保留兜底文案；`api()`/`post()` 与下载接口统一在 `reqErr()` 分流并把提示展示延长至 4.2s。`i18n.py` 新增 `web.err_service_down` / `web.err_session` / `web.err_forbidden` 中英词条（技能包 i18n 同步补齐）。`test_53_request_errors.py` 新增 3 例（含 node 运行时行为断言），`test_28_tp4_lp1_ae1.py` 同步 JS_V2 冻结哈希；全量测试 780 → 783 例（783 通过 / 0 失败 / 0 错误 / 0 跳过，195.7s）。明细见本轮提交。
