@@ -5,7 +5,7 @@
 | 文档版本 | v1.0（按现状回填） |
 | 日期 | 2027-01-01 |
 | 状态 | 现行（与实现一致） |
-| 代码基线 | 桌面 GUI **v1.25.6** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（783 例全量测试）** / skill 包 **2.12.16**（HEAD 以仓库为准） |
+| 代码基线 | 桌面 GUI **v1.25.6** / 随包 Web 管理器 **v2.12.15 + P1-1～P1-4、P2-3、GUI 源目录记忆、事项模板第一、二、三刀、月度封账、报销汇总 PDF（pdfout）、PDF 元数据/扫描件标记与扫描版 OCR 兜底（pdfocr）、检索命中页定位与报销包图片附件并入及汇总 PDF 财务口径增强、P2 四件套（源-副本腾空间向导、官方发送人映射 CSV 导入、PDF 引擎状态与逐页复核、到期提醒与项目自定义视图）（788 例全量测试）** / skill 包 **2.12.16**（HEAD 以仓库为准） |
 | 产品需求 | [PRD](PRD.md) |
 | 事实来源 | `main.py`、`manager_ui.py`、`web_bridge.py`、`web-manager/*.py`、`tests/*.py`、skill `scripts/organize.py`、`CHANGELOG.md` |
 
@@ -263,14 +263,14 @@ flowchart TB
 
 ## 8. 打包与分发
 
-- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,825,233 B，SHA-256 `a4f5f4e789da0911f2c9d4a02688f77640b9128847be67aaa83915512a2b53ab`，UTF-8 `build.bat` 重建于 2027-01-01，重建会因内嵌时间戳变化，以 `scripts/package_tool.py verify` 实测为准）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 78 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 含 `source_dir` 与动态导入 / 共享必需模块（7/7）；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
+- **本地**：`build.bat` 或 `python -m venv build\venv` 后执行 PyInstaller `--onefile --windowed --name WeChatFileOrganizer --add-data "web-manager;web-manager" --paths "web-manager" --hidden-import wechat_manager --hidden-import pyzipper --hidden-import http.server --hidden-import webbrowser --exclude-module numpy main.py`；产物 `dist/WeChatFileOrganizer.exe`（当前 22,836,714 B，SHA-256 `ae918ab3cb6a08a5fbc46c727eddf0b843754aad20e26a6f9ee9c3601f2c1006`，UTF-8 `build.bat` 重建于 2027-01-02，重建会因内嵌时间戳变化，以 `scripts/package_tool.py verify` 实测为准）。`--paths` + `--hidden-import` 保证 `runpy` 运行时加载的 `web-manager` 依赖一并入包；`http.server` / `webbrowser` 因经 `importlib` / `__import__` 动态解析、静态分析不可见，必须显式声明，否则 `--web-server` 报 `ModuleNotFoundError`。`build.bat` 为唯一打包配置入口。CArchive 核验内嵌 `web-manager/` 全部 79 个 `.py` 与仓库逐字节一致，`PYZ.pyz` 含 `source_dir` 与动态导入 / 共享必需模块（7/7）；`*.spec` 与 `build/work` 打包临时文件已清理，仅保留 `build/venv`。
 - **skill 包**：`C:/Users/DELL/.workbuddy/skills/wechat-file-organizer`（`SKILL.md` + `manifest.yaml` + `scripts/` 14 个 Python 共享模块 + 图标 / 配置示例；由 `scripts/sync_skill.py` 一键同步 16 件）；启动脚本由 `scripts/make_launcher.py` 生成，不手工维护 `.bat`。
 
 ---
 
 ## 9. 测试体系
 
-`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 53 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_53`）：
+`web-manager/tests/run_all.py` 用 `unittest` 零第三方依赖运行 54 个 `test_*.py`（`test_00` ~ `test_45` + `test_47` ~ `test_53`）：
 
 | 层次 | 代表文件 | 覆盖 |
 |---|---|---|
@@ -295,7 +295,7 @@ flowchart TB
 | 请求失败提示细化 | `test_53_request_errors.py` | `web.err_service_down`/`web.err_session`/`web.err_forbidden` 中英词条与可操作指引；`reqErr()` 的 401/403/TypeError/兜底分流与 toast 时长（2200/4200ms）node 运行时断言；401/403 非 JSON 响应显式抛出状态 |
 | 扫描版 PDF OCR 兜底 | `test_49_pdfocr.py` | 内置 PNG 编码器往返（BGRA/RGB 含行尾填充，纯 stdlib 解码验证）、渲染器探测幂等、PyMuPDF 新模块优先导入顺序与无 FutureWarning、页渲染页数上限与坏件降级（无渲染器 skip）、`ocr_pdf` 管线拼接/页数上限/临时 PNG 即用即删/全空降级/无渲染器短路、`extract_pdf` 四分支（文本层胜出、加密优先、OCR 兜底 source、无渲染器扫描件标记）、`extract_content` 集成（pdf-ocr 与文本层不受扰）、`scan_files` 对 pdf-ocr 正常识别不打扫描标、索引统计与 meta 条件覆盖 pdf-ocr、前端 cls/角标支持 |
 
-**当前基线（2027-01-01 实测）**：通过 783 / 失败 0 / 错误 0 / 跳过 0（195.7s；已安装可选 PDF 渲染器 PyMuPDF 与可嵌入中文字体，进程内 OCR 就绪；未装渲染器时 `test_49_pdfocr` 按设计降级跳过）。命令：
+**当前基线（2027-01-02 实测）**：通过 782 / 失败 0 / 错误 0 / 跳过 6（218.7s；6 例因本机可选依赖/环境限制按设计降级跳过，进程内 OCR 就绪；未装渲染器时 `test_49_pdfocr` 按设计降级跳过）。命令：
 
 ```bash
 cd web-manager && python tests/run_all.py
