@@ -7,6 +7,16 @@
 
 **安全底线（各版本不变）**：扫描只读；归类只复制；清理原始文件一律移入回收站（可恢复），绝不永久删除微信源文件。
 
+## [1.25.8] - 2027-01-02
+
+升版自动打包口径扩展至全部分发产物：`scripts/build_wheel.py` 新增 `all` 目标（一次构建并内置核验一体版 + Web-only 两版 wheel，返回码合并不短路），`main.py` 升版提交时 post-commit 钩子在 `build.bat --nopause` 之后自动执行 `python scripts/build_wheel.py all`，实现 exe + 两版 wheel 一键产出并核验（本次 1.25.8 升版提交 `9798c38` 完成端到端实测）；清理 `dist/` 内 1.25.5～1.25.7 旧版本副本，仅保留当前版交付物。GUI 与随包 Web 管理器功能较 1.25.7 无变化，全量测试仍为 788 例（782 通过 / 0 失败 / 0 错误 / 6 例可选依赖降级跳过）。明细见本轮提交。
+
+### 1.25.8 分发产物（2027-01-02）
+
+- `dist/WeChatFileOrganizer-1.25.8.exe`：22,837,350 B / SHA-256 `02b8684095bffae8f9ebf39813a44e5b7d0732d2f506cf0de408bd47ae1f29b9`，内嵌 79 个 `.py` 逐字节一致、PYZ 7/7、主脚本字节码含 `1.25.8`，`scripts/package_tool.py verify` 全通过（`main.py` 升版提交 `9798c38` 由 post-commit 钩子自动执行 `build.bat --nopause` 产出）；同步覆盖 `dist/WeChatFileOrganizer.exe`。
+- `dist/wechat_file_organizer-1.25.8-py3-none-any.whl`（一体版）：33 个条目 / 340,676 字节 / SHA-256 `9c7c7d79a08f5240b630e17594be5c62346ed1f8ec06efd2bcd27ccfadc2f811`。
+- `dist/wechat_file_organizer_web-1.25.8-py3-none-any.whl`（Web-only）：29 个条目 / 276,842 字节 / SHA-256 `faf63aa2efa71b001bd3fced3009ecd7e1943264d114c547d3e585eec4744e4e`。两版 wheel 内置核验均通过（RECORD 哈希 / 版本 1.25.8 / 随包源与仓库逐字节一致 / 全 LF），由 post-commit 自动调用 `build_wheel.py all` 产出。
+
 ## [1.25.7] - 2027-01-02
 
 随包 Web 管理器交付物增强：报销打印页换白皮书风主题（借鉴 `alchaincyf/huashu-md-html` 的 `templates/report/theme.css` token，MIT，提炼为 `_PRINT_THEME_CSS`，保留 `@page A4`、`@media print` 分页规则与无外链无脚本底线）；报销包新增可选「报销事项汇总.docx」（`invoice.py` 新增 `to_docx()`，沿用 `to_xlsx` 的纯标准库 `zipfile` + OOXML 路线，零第三方依赖、zero-subprocess，版式参考 huashu `md_to_docx.py`，`invoice_pack(include_docx=False)` 默认关闭，前端 `invpackdocx` 勾选框 + 中英文案 + API 转发）。测试 783 → 788 例（782 通过 / 0 失败 / 0 错误 / 6 跳过，218.7s）；同步技能包共享模块 22/22 一致、`test_28` JS_V2 载荷哈希更新。明细见本轮提交。
