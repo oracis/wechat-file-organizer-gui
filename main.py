@@ -83,6 +83,9 @@
            report 主题 token，零外链、保留 A4 打印规则），报销包新增可选「报销事项汇总.docx」
            （纯标准库 zipfile + OOXML 生成可编辑 Word，零第三方依赖，默认不勾选）；
            788 例全量测试（782 通过 / 6 例可选依赖降级跳过，零失败/零错误）。
+- v1.25.8：升版自动打包口径扩展至 exe + 一体版/Web-only 两版 wheel（build_wheel.py
+           新增 all 目标，post-commit 在 APP_VERSION 变更时一并构建并核验）；清理 dist
+           内旧版本副本，仅保留当前版交付物；GUI 与随包 Web 管理器功能较 1.25.7 无变化。
 """
 import os
 import re
@@ -111,7 +114,7 @@ if __name__ == "__main__" and "--web-server" in sys.argv:
     sys.exit(0)
 
 # 当前版本与更新检查仓库（公开 Release）
-APP_VERSION = "1.25.7"
+APP_VERSION = "1.25.8"
 UPDATE_REPO = "oracis/wechat-file-organizer-gui"
 
 # 平台标识：win / mac / linux（macOS 微信沙盒目录、废纸篓调用等据此分派）
