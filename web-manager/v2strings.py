@@ -400,6 +400,7 @@ BASE_STRINGS = {
     "v2.inv_pack_event_ph": {"zh": "留空则按「月份 · 往来方」自动分组", "en": "Blank: group automatically by month and counterparty"},
     "v2.inv_pack_html": {"zh": "附「报销事项汇总打印页.html」（浏览器打印为 A4 PDF）", "en": "Include A4 print page HTML (print to PDF in browser)"},
     "v2.inv_pack_xlsx": {"zh": "附「报销对账表.xlsx」（多 Sheet 对账表）", "en": "Include multi-sheet reconciliation XLSX"},
+    "v2.inv_pack_docx": {"zh": "附「报销事项汇总.docx」（可编辑 Word 汇总）", "en": "Include editable Word reimbursement summary (.docx)"},
     "v2.inv_pack_pdf": {"zh": "附「报销汇总.pdf」（台账 A4 排版 + 合并 PDF 原件）", "en": "Include Summary.pdf (A4 ledger + merged PDF originals)"},
     "v2.inv_pack_mark": {"zh": "打包后把包内发票标为「已提交」", "en": "Mark packed invoices as submitted"},
     "v2.inv_pack_go": {"zh": "生成报销包", "en": "Create pack"},

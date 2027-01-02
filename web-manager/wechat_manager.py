@@ -1954,7 +1954,7 @@ def invoice_status(paths, status, note="", group=None, attach_to=None):
 def invoice_pack(paths=None, month="", title="", password="",
                  include_csv=True, mark_submitted=False, event="",
                  include_print_html=True, include_xlsx=True, template_id="",
-                 include_print_pdf=True):
+                 include_print_pdf=True, include_docx=False):
     """一键报销包：原件 + 台账 CSV + A4 打印页 + 对账表 + 报销汇总 PDF 打成单个 ZIP。
 
     paths 为空时自动挑「待报销、非重复、有金额」的发票；指定 month 时只挑该月。
@@ -2044,6 +2044,10 @@ def invoice_pack(paths=None, month="", title="", password="",
     if include_xlsx:
         extras.append({"name": "报销对账表.xlsx", "data": invoice.to_xlsx(
             valid, title=title or "报销对账表", event=event, submission=submission)})
+    if include_docx:
+        extras.append({"name": "报销事项汇总.docx", "data": invoice.to_docx(
+            valid, title=title or "报销事项汇总", event=event,
+            exceptions=excs, submission=submission)})
     pdf_warn = ""
     if include_print_pdf:
         nm, pdata, pdf_warn = pdfout.pack_pdf_extra(
@@ -2061,6 +2065,7 @@ def invoice_pack(paths=None, month="", title="", password="",
     res["csv"] = bool(include_csv)
     res["print_html"] = bool(include_print_html)
     res["xlsx"] = bool(include_xlsx)
+    res["docx"] = bool(include_docx)
     res["print_pdf"] = bool(include_print_pdf)
     res["pdf_warn"] = pdf_warn
     res["submission"] = submission
@@ -2082,7 +2087,7 @@ def invoice_pack(paths=None, month="", title="", password="",
                       "month": month, "csv": bool(include_csv),
                       "event": res["event"], "groups": len(groups),
                       "print_html": bool(include_print_html), "xlsx": bool(include_xlsx),
-                      "print_pdf": bool(include_print_pdf),
+                      "docx": bool(include_docx), "print_pdf": bool(include_print_pdf),
                       "template": (submission or {}).get("template_name", "")})
         track_event("reimbursement_pack", n=res["n"], bytes=res["bytes"],
                     encrypted=bool(res["encrypted"]), month=month,
@@ -5417,7 +5422,8 @@ class Handler(_BaseHandler):
                 include_print_html=bool(data.get("include_print_html", True)),
                 include_xlsx=bool(data.get("include_xlsx", True)),
                 template_id=str(data.get("template_id", "")),
-                include_print_pdf=bool(data.get("include_print_pdf", True))))
+                include_print_pdf=bool(data.get("include_print_pdf", True)),
+                include_docx=bool(data.get("include_docx", False))))
         if path == "/api/invoice/checklist":
             res = reimburse_checklist(
                 data.get("paths"), event=str(data.get("event", "")),

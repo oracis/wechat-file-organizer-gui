@@ -891,6 +891,7 @@ _JS_V2_P8 = (
     "    document.getElementById('invpackcsv').checked=!!to.csv;\n"
     "    document.getElementById('invpackhtml').checked=to.print_html!==false;\n"
     "    document.getElementById('invpackxlsx').checked=to.xlsx!==false;\n"
+    "    document.getElementById('invpackdocx').checked=to.docx===true;\n"
     "    if(ts.output.print_pdf===false)document.getElementById('invpackpdf').checked=false;\n"
     "    if(!document.getElementById('invpacktitle').value&&ts.title)document.getElementById('invpacktitle').value=ts.title}\n"
     '  var plan=invPackPlan();\n'
@@ -969,6 +970,7 @@ _JS_V2_P9 = (
     "    event:document.getElementById('invpackevent').value,\n"
     "    include_print_html:document.getElementById('invpackhtml').checked,\n"
     "    include_xlsx:document.getElementById('invpackxlsx').checked,\n"
+    "    include_docx:document.getElementById('invpackdocx').checked,\n"
     "    include_print_pdf:document.getElementById('invpackpdf').checked,\n"
     "    mark_submitted:document.getElementById('invpackmark').checked,template_id:tid\n"
     '  },function(d){\n'
@@ -1151,6 +1153,7 @@ _JS_V2_P10 = (
     "    document.getElementById('invpackcsv').checked=!!o.csv;\n"
     "    document.getElementById('invpackhtml').checked=o.print_html!==false;\n"
     "    document.getElementById('invpackxlsx').checked=o.xlsx!==false;\n"
+    "    document.getElementById('invpackdocx').checked=o.docx===true;\n"
     "    (d.candidates||[]).forEach(function(x){if(x.path)CSEL.add(x.path)});\n"
     "    renderC();renderCC();tplRenderCheck();\n"
     "    toast(d.count?T('v2.tpl_preview_done',{name:d.template.name,n:d.count}):T('v2.tpl_preview_empty'));\n"

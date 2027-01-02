@@ -21,7 +21,8 @@ SKILL_DIR = os.path.normpath(os.path.join(
     os.path.expanduser("~"), ".workbuddy", "skills",
     "wechat-file-organizer", "scripts"))
 # 1.25.6：downloadAPI / downloadPostAPI 失败提示改走 reqErr（服务未运行 / 会话过期 / 访问拒绝）
-JS_V2_SHA256 = "e34f3ad58f8cf5882eae906936f95b9fbb9e6445847cc73dbd6a956de295dcfa"
+# 2027-01-02：报销包新增「附 .docx」勾选框（invpackdocx / include_docx）后重算载荷哈希
+JS_V2_SHA256 = "7b197693439f0be99e46dd863bbdd8df11b83b6c67325d1ab45c6447f3ebac4b"
 
 
 def _load_skill_organize():

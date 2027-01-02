@@ -1234,3 +1234,233 @@ def to_xlsx(records, title="", event="", submission=None):
             z.writestr("xl/worksheets/sheet%d.xml" % i,
                        _xlsx_sheet(headers, rows, widths, num_cols))
     return buf.getvalue()
+
+
+def _docx_escape(v):
+    """OOXML 文本安全化：剔除 XML 非法控制字符并转义实体（不做 CSV 公式加引号）。"""
+    t = _XML_ILLEGAL.sub("", "" if v is None else str(v))
+    return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+             .replace('"', "&quot;").replace("'", "&apos;"))
+
+
+def to_docx(records, title="", event="", exceptions=None, submission=None):
+    """用纯标准库 zipfile + OOXML 生成可编辑 Word 报销汇总（无第三方依赖）。
+
+    版式参考 alchaincyf/huashu-md-html 的 md_to_docx.py 预设（MIT）：
+    单色墨黑标题分隔线、浅纸底表头、灰边框、斑马纹行、金额列右对齐。
+    结构与金额口径与 to_print_html() 一致，不引入脚本、外链或子进程。
+    """
+    import io
+    import zipfile
+    groups = reimburse_groups(records, event=event,
+                              attach_mode=(submission or {}).get("attach_mode", "auto"))
+    head_title = _clean_group(title, 60) or "报销事项汇总"
+    unified = _clean_group(event)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    total = round(sum(g["amount"] for g in groups), 2)
+    n_doc = sum(g["count"] for g in groups)
+    n_att = sum(g["attachment_count"] for g in groups)
+    FONT = ('<w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei" '
+            'w:hAnsi="Microsoft YaHei"/>')
+
+    def para(text, sz=18, bold=False, color="14181f", before=0, after=80,
+             top_border="", bottom_border="", keep_next=False, align="", fill=""):
+        ppr = ["<w:pPr>"]
+        if keep_next:
+            ppr.append("<w:keepNext/>")
+        if align:
+            ppr.append('<w:jc w:val="%s"/>' % align)
+        if fill:
+            ppr.append('<w:shd w:val="clear" w:fill="%s"/>' % fill)
+        borders = []
+        if top_border:
+            borders.append('<w:top w:val="single" w:sz="6" w:space="4" w:color="%s"/>'
+                           % top_border)
+        if bottom_border:
+            borders.append('<w:bottom w:val="single" w:sz="12" w:space="4" w:color="%s"/>'
+                           % bottom_border)
+        if borders:
+            ppr.append("<w:pBdr>%s</w:pBdr>" % "".join(borders))
+        ppr.append('<w:spacing w:before="%d" w:after="%d" w:line="320" '
+                   'w:lineRule="auto"/>' % (before, after))
+        ppr.append("</w:pPr>")
+        rpr = "<w:rPr>%s%s<w:color w:val=\"%s\"/><w:sz w:val=\"%d\"/>" \
+              "<w:szCs w:val=\"%d\"/></w:rPr>" % (FONT, "<w:b/>" if bold else "", color, sz, sz)
+        return '<w:p>%s<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r></w:p>' % (
+            "".join(ppr), rpr, _docx_escape(text))
+
+    def table(headers, rows, pct, right_cols=()):
+        usable = 10318  # A4 11906 - 左右 14mm 页边距（794*2）
+        widths = [int(usable * x / 100) for x in pct]
+        widths[-1] += usable - sum(widths)
+
+        def tr(cells, head=False, alt=False):
+            trpr = "<w:trPr><w:cantSplit/>" + ("<w:tblHeader/>" if head else "") + "</w:trPr>"
+            out = []
+            for ci, val in enumerate(cells):
+                tcpr = '<w:tcPr><w:tcW w:w="%d" w:type="dxa"/>' % widths[ci]
+                if head:
+                    tcpr += '<w:shd w:val="clear" w:fill="F6F8FB"/>'
+                elif alt:
+                    tcpr += '<w:shd w:val="clear" w:fill="FAFBFD"/>'
+                tcpr += '<w:vAlign w:val="top"/></w:tcPr>'
+                jc = "right" if ci in right_cols else "left"
+                cp = ('<w:p><w:pPr><w:spacing w:before="20" w:after="20" w:line="260" '
+                      'w:lineRule="auto"/><w:jc w:val="%s"/></w:pPr>' % jc)
+                cp += "<w:r><w:rPr>%s%s<w:sz w:val=\"%d\"/></w:rPr>" \
+                      "<w:t xml:space=\"preserve\">%s</w:t></w:r></w:p>" % (
+                          FONT, "<w:b/>" if head else "", 16 if head else 17,
+                          _docx_escape(val))
+                out.append("<w:tc>%s%s</w:tc>" % (tcpr, cp))
+            return "<w:tr>%s%s</w:tr>" % (trpr, "".join(out))
+
+        out = [
+            '<w:tbl><w:tblPr><w:tblW w:w="%d" w:type="dxa"/><w:tblLayout w:type="fixed"/>'
+            '<w:tblBorders>'
+            '<w:top w:val="single" w:sz="8" w:space="0" w:color="14181f"/>'
+            '<w:bottom w:val="single" w:sz="8" w:space="0" w:color="14181f"/>'
+            '<w:left w:val="single" w:sz="4" w:space="0" w:color="DDE2EA"/>'
+            '<w:right w:val="single" w:sz="4" w:space="0" w:color="DDE2EA"/>'
+            '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="DDE2EA"/>'
+            '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="DDE2EA"/>'
+            '</w:tblBorders><w:tblCellMar>'
+            '<w:top w:w="60" w:type="dxa"/><w:left w:w="80" w:type="dxa"/>'
+            '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="80" w:type="dxa"/>'
+            '</w:tblCellMar></w:tblPr><w:tblGrid>'
+            % usable,
+            "".join('<w:gridCol w:w="%d"/>' % w for w in widths),
+            "</w:tblGrid>",
+            tr(headers, head=True),
+        ]
+        for ri, row in enumerate(rows):
+            out.append(tr(row, alt=(ri % 2 == 1)))
+        out.append("</w:tbl>")
+        return "".join(out)
+
+    body = [
+        para(head_title, sz=32, bold=True, after=60, bottom_border="14181f", keep_next=True),
+        para("生成时间：%s%s" % (
+            now, ("　｜　报销事项：%s" % unified) if _clean_group(event) else ""),
+            sz=18, color="6c7686", after=120),
+        para("事项组数：%d　　单据数：%d　　附单：%d　　报销合计：¥%.2f" % (
+            len(groups), n_doc, n_att, total),
+            sz=22, bold=True, before=60, after=140,
+            top_border="14181f", bottom_border="b9c1cf", fill="f6f8fb"),
+    ]
+    if submission:
+        items = []
+        for label, key in (("事项模板", "template_name"), ("固定抬头", "buyer"),
+                           ("费用归属", "project"), ("备注口径", "note")):
+            val = str(submission.get(key) or "").strip()
+            if val:
+                items.append("%s：%s" % (label, val))
+        if items:
+            body.append(para("提交口径：", sz=18, bold=True, before=60, after=40,
+                             top_border="b9c1cf", keep_next=True))
+            for line in items:
+                body.append(para(line, sz=17, color="3c4451", after=30,
+                                 fill="f6f8fb"))
+    for idx, g in enumerate(groups, 1):
+        body.append(para("%d. %s" % (idx, g["name"]), sz=24, bold=True,
+                         before=160, after=40, top_border="dde2ea", keep_next=True))
+        body.append(para("%s｜单据 %d 份（主单据 %d / 附单 %d）｜事项金额 ¥%.2f%s" % (
+            "自动分组（月份·往来方）" if g["auto"] else "显式事项",
+            g["count"], g["count"] - g["attachment_count"],
+            g["attachment_count"], g["amount"],
+            ("｜附单金额 ¥%.2f 不重复计入合计" % g["attachment_amount"])
+            if g["attachment_amount"] > 0 else ""),
+            sz=17, color="6c7686", after=60, keep_next=True))
+        rows = []
+        for j, x in enumerate(g["items"], 1):
+            role = "附单" if x["role"] == "attachment" else "主单据"
+            if x["role"] == "attachment":
+                target = next((t.get("name") or _basename(t.get("path", ""))
+                               for t in g["items"] if t.get("path") == x["attached_to"]), "")
+                role += "→" + (target or "关联主单据")
+            extra = " / ".join(s for s in (x.get("attach_reason", ""), x.get("note", "")) if s)
+            rows.append([
+                str(j),
+                x.get("name") or _basename(x.get("path", "")),
+                DOC_TYPE_ZH.get(x["doc_type"], x["doc_type"]),
+                x.get("biz_number") or "",
+                x.get("date") or "",
+                x.get("seller") or "",
+                ("%.2f" % _amount_num(x.get("amount")))
+                if x.get("amount") is not None else "",
+                role + ("　" + extra if extra else ""),
+            ])
+        body.append(table(
+            ["#", "文件名", "单据类型", "业务编号", "日期", "往来方", "金额(元)", "角色 / 备注"],
+            rows, (5, 22, 10, 14, 9, 15, 9, 16), right_cols=(6,)))
+        body.append(para("事项小计：¥%.2f" % g["amount"], sz=18, bold=True,
+                         color="3c4451", before=40, after=100, align="right"))
+    body.append(para("报销总合计：¥%.2f　　共 %d 个事项 / %d 份单据" % (total, len(groups), n_doc),
+                     sz=22, bold=True, before=80, after=140,
+                     top_border="14181f", bottom_border="b9c1cf", fill="f6f8fb"))
+    if exceptions:
+        body.append(para("例外放行说明", sz=24, bold=True, before=160, after=40,
+                         top_border="dde2ea", keep_next=True))
+        body.append(para("以下为例外放行留痕；缺件或异常仅作提示，"
+                         "由用户显式登记原因后随本次交付附带，不改写单据状态。",
+                         sz=17, color="6c7686", after=60, keep_next=True))
+        erows = []
+        for i, e in enumerate(exceptions, 1):
+            missing = "、".join(str(x) for x in (e.get("missing") or [])
+                               if isinstance(x, str)) if isinstance(e.get("missing"), list) \
+                else str(e.get("missing") or "")
+            erows.append([str(i), e.get("template_name") or "", missing,
+                          e.get("reason") or "", e.get("created_at") or "",
+                          str(len(e.get("paths") or []))])
+        body.append(table(["#", "事项模板", "缺件 / 异常", "放行原因", "登记时间", "涉及份数"],
+                          erows, (6, 20, 28, 28, 12, 6), right_cols=(5,)))
+    body.append(para("报销人签字：____________　　部门负责人：____________　　"
+                     "财务审核：____________　　日期：____年__月__日",
+                     sz=17, color="3c4451", before=280, top_border="b9c1cf"))
+    body.append('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+                '<w:pgMar w:top="794" w:right="794" w:bottom="794" w:left="794" '
+                'w:header="425" w:footer="425" w:gutter="0"/></w:sectPr>')
+
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="%s"><w:body>%s</w:body></w:document>'
+                % (ns, "".join(body)))
+    styles = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:styles xmlns:w="%s"><w:docDefaults><w:rPrDefault><w:rPr>%s'
+        '<w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+        '<w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>' % (ns, FONT)
+    )
+    ct = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/word/styles.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+        '</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/></Relationships>'
+    )
+    doc_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+        'Target="styles.xml"/></Relationships>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ct.encode("utf-8"))
+        z.writestr("_rels/.rels", rels.encode("utf-8"))
+        z.writestr("word/_rels/document.xml.rels", doc_rels.encode("utf-8"))
+        z.writestr("word/document.xml", document.encode("utf-8"))
+        z.writestr("word/styles.xml", styles.encode("utf-8"))
+    return buf.getvalue()
